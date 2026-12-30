@@ -1,5 +1,5 @@
 import { useEffect, useState, type SubmitEvent } from 'react';
-import { ApiError, session, type Store } from './api.js';
+import { ApiError, request, session, type Store } from './api.js';
 import { inspectGuest, localStore, temporaryStore, transfer } from './guest.js';
 import { authenticate, type Intent } from './identity.js';
 import runner from './runner.svg';
@@ -27,6 +27,7 @@ export function Access({
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
+  const [verify, setVerify] = useState(false);
   const [fallback, setFallback] = useState(false);
 
   function switchTo(mode: Intent) {
@@ -34,6 +35,50 @@ export function Access({
     setPassword('');
     setError('');
     setNotice('');
+  }
+
+  async function verifyEmail(event: SubmitEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (busy) return;
+    const form = event.currentTarget;
+    const raw = String(new FormData(form).get('link') ?? '').trim();
+    form.reset();
+    setNotice('');
+    setError('');
+    let code: string | null = null;
+    if (URL.canParse(raw)) {
+      const url = new URL(raw);
+      if (
+        url.protocol === 'https:' &&
+        url.hostname.endsWith('.firebaseapp.com') &&
+        url.pathname === '/__/auth/action' &&
+        url.searchParams.get('mode') === 'verifyEmail'
+      )
+        code = url.searchParams.get('oobCode');
+    }
+    if (!code) {
+      setError('Paste the complete Firebase email verification link from your email.');
+      return;
+    }
+    setBusy(true);
+    try {
+      const { csrf } = await session(signal);
+      await request(
+        'identity',
+        'POST',
+        csrf,
+        { intent: 'verify', oobCode: code },
+        undefined,
+        signal,
+      );
+      setVerify(false);
+      switchTo('login');
+      setNotice('Email verified. Sign in to open your tasks.');
+    } catch (err) {
+      setError(message(err));
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function submit(event: SubmitEvent<HTMLFormElement>) {
@@ -101,55 +146,98 @@ export function Access({
         )}
       </section>
       <section className="access-panel">
-        <h2>{reset ? 'Reset password' : label}</h2>
-        <form onSubmit={submit}>
-          <label>
-            Email
-            <input
-              type="email"
-              autoComplete="email"
-              required
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-            />
-          </label>
-          {!reset && (
-            <label>
-              Password
-              <input
-                type="password"
-                required
-                minLength={6}
-                autoComplete={login ? 'current-password' : 'new-password'}
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-              />
-            </label>
-          )}
-          {login && (
-            <div className="line">
+        {verify ? (
+          <>
+            <h2>Verify email</h2>
+            <p>
+              Copy the link from your verification email and paste it here. Only the one-time code
+              is submitted.
+            </p>
+            <form onSubmit={verifyEmail} autoComplete="off">
               <label>
-                <input
-                  type="checkbox"
-                  checked={remember}
-                  onChange={(e) => setRemember(e.target.checked)}
-                />{' '}
-                Remember me
+                Verification link
+                <input name="link" type="password" autoComplete="off" required />
               </label>
-              <button type="button" disabled={busy} onClick={() => switchTo('reset')}>
-                Forgot password?
+              {error && <div role="alert">{error}</div>}
+              <button className="primary" disabled={busy}>
+                Verify email
               </button>
-            </div>
-          )}
-          {error && <div role="alert">{error}</div>}
-          {notice && <div role="status">{notice}</div>}
-          <button className="primary" disabled={busy}>
-            {label}
-          </button>
-        </form>
-        <button disabled={busy} onClick={() => switchTo(login ? 'register' : 'login')}>
-          {login ? 'Register' : 'Back to sign in'}
-        </button>
+            </form>
+            <button
+              disabled={busy}
+              onClick={() => {
+                setVerify(false);
+                switchTo('login');
+              }}
+            >
+              Back to sign in
+            </button>
+          </>
+        ) : (
+          <>
+            <h2>{reset ? 'Reset password' : label}</h2>
+            <form onSubmit={submit}>
+              <label>
+                Email
+                <input
+                  type="email"
+                  autoComplete="email"
+                  required
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                />
+              </label>
+              {!reset && (
+                <label>
+                  Password
+                  <input
+                    type="password"
+                    required
+                    minLength={6}
+                    autoComplete={login ? 'current-password' : 'new-password'}
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                  />
+                </label>
+              )}
+              {login && (
+                <div className="line">
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={remember}
+                      onChange={(e) => setRemember(e.target.checked)}
+                    />{' '}
+                    Remember me
+                  </label>
+                  <button type="button" disabled={busy} onClick={() => switchTo('reset')}>
+                    Forgot password?
+                  </button>
+                </div>
+              )}
+              {error && <div role="alert">{error}</div>}
+              {notice && <div role="status">{notice}</div>}
+              <button className="primary" disabled={busy}>
+                {label}
+              </button>
+            </form>
+            <button disabled={busy} onClick={() => switchTo(login ? 'register' : 'login')}>
+              {login ? 'Register' : 'Back to sign in'}
+            </button>
+            {login && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  switchTo('login');
+                  setVerify(true);
+                }}
+              >
+                Use verification link
+              </button>
+            )}
+          </>
+        )}
         <hr />
         <button disabled={busy} className="secondary" onClick={openLocal}>
           Continue as guest

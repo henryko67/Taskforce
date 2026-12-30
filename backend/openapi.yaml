@@ -11,7 +11,7 @@ paths:
   /api/identity:
     post:
       operationId: identity
-      summary: Sign in, request registration verification or send a password reset. Verification and
+      summary: Sign in, register, verify an email link or send a password reset. Verification and
         reset return a null token.
       security: []
       requestBody:
@@ -20,6 +20,18 @@ paths:
           application/json:
             schema:
               oneOf:
+                - type: object
+                  additionalProperties: false
+                  required: [intent, oobCode]
+                  properties:
+                    intent:
+                      type: string
+                      enum: [verify]
+                    oobCode:
+                      type: string
+                      writeOnly: true
+                      pattern: '^[a-zA-Z0-9_-]{1,2048}$'
+                      description: One-time code extracted locally from a verifyEmail link.
                 - type: object
                   additionalProperties: false
                   required:
@@ -55,7 +67,7 @@ paths:
       responses:
         '200':
           description:
-            Sign in, request registration verification or send a password reset. Verification
+            Sign in, register, verify an email link or send a password reset. Verification
             and reset return a null token.
           content:
             application/json:
