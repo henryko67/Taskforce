@@ -422,7 +422,7 @@ h2 {
     gap: 5px;
     padding: 5px;
   }
-  .delete {
+  .actions > button {
     padding: 7px 4px;
   }
 }
@@ -440,4 +440,59 @@ h2 {
 }
 :disabled {
   opacity: 0.6;
+}
+.actions {
+  position: relative;
+  color: var(--muted);
+}
+.popup,
+dialog {
+  background: white;
+  color: var(--ink);
+  border: 1px solid var(--line);
+  box-shadow: 0 5px 18px #191c2118;
+  border-radius: 12px;
+}
+.popup {
+  position: absolute;
+  top: 100%;
+  right: 0;
+  z-index: 2;
+  width: 135px;
+  padding: 5px;
+}
+.popup button {
+  width: 100%;
+  justify-content: start;
+  gap: 10px;
+}
+.popup .delete {
+  color: #b63524;
+}
+dialog {
+  width: min(430px, 94%);
+  padding: 20px;
+}
+dialog::backdrop {
+  background: #12191775;
+}
+.edit {
+  flex-wrap: wrap;
+  margin-top: 16px;
+}
+.edit input {
+  flex-basis: 100%;
+  border: 1px solid var(--line);
+}
+.edit .picker {
+  margin-right: auto;
+}
+@media (max-width: 370px) {
+  .edit {
+    gap: 4px;
+  }
+  .edit button,
+  .edit .picker {
+    padding: 6px;
+  }
 }

@@ -66,11 +66,12 @@ export async function createTask(title: string, priority: Priority): Promise<Tas
   return data;
 }
 
-export async function toggleTask(task: Task): Promise<Task> {
-  const data = await request('PATCH', '/' + encodeURIComponent(task.id), {
-    completed: !task.completed,
-  });
-  if (!isTask(data) || data.id !== task.id) throw new Error(invalidResponse);
+export async function patchTask(
+  id: string,
+  changes: Pick<Task, 'title' | 'priority'> | Pick<Task, 'completed'>,
+): Promise<Task> {
+  const data = await request('PATCH', '/' + encodeURIComponent(id), changes);
+  if (!isTask(data) || data.id !== id) throw new Error(invalidResponse);
   return data;
 }
 
