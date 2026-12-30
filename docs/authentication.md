@@ -86,3 +86,17 @@ record under another retry key for the same owner. Only after confirmation
 does IndexedDB delete the entire snapshot. Lost acknowledgements leave it
 locked until the same account reconciles it. Local records are removed at
 the application level. Browser storage does not promise forensic erasure.
+
+## Email action links
+
+For live accounts, open the newest verification email, complete the confirmation
+on Firebase's hosted page and return to sign in. Signing in with an unverified
+address sends another verification email. For password resets, request a new
+link from Forgot password. Existing links do not change when configuration
+changes. Never paste an action link into a support ticket or application form.
+
+Firebase includes its web API key in hosted action URLs. This project identifier
+is distinct from the Admin private key. Treat the entire link as sensitive
+because it contains a one-time code. When diagnosing invalid page modes, check
+the mode, code and key for presence without logging them. The provider's
+read-only key mapping is under client.apiKey in the Admin v2 project config.

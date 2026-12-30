@@ -5,7 +5,7 @@ import { HttpError, invalid, validBody } from './http.js';
 // Fixed operations only. Never forward provider responses, refresh tokens,
 // credentials or upstream URLs to logs or to the browser.
 async function call(
-  operation: 'signInWithPassword' | 'signUp' | 'sendOobCode' | 'lookup' | 'update',
+  operation: 'signInWithPassword' | 'signUp' | 'sendOobCode' | 'lookup',
   payload: object,
 ) {
   const emulator = process.env.FIREBASE_AUTH_EMULATOR_HOST;
@@ -51,8 +51,6 @@ async function call(
       code === 'OPERATION_NOT_ALLOWED'
     )
       throw unavailable;
-    if (operation === 'update')
-      invalid('This verification link is invalid or expired. Sign in to request another.');
     if (code === 'EMAIL_NOT_FOUND' && operation === 'sendOobCode') return {};
     if (operation === 'signUp')
       invalid('Could not create an account. Check the address or try signing in.');
@@ -64,13 +62,6 @@ async function call(
 export const identity: RequestHandler = async (req, res) => {
   guard(req);
   const body: unknown = req.body;
-  if (validBody(body, ['intent', 'oobCode']) && body.intent === 'verify') {
-    if (typeof body.oobCode !== 'string' || !/^[a-zA-Z0-9_-]{1,2048}$/.test(body.oobCode))
-      invalid('Enter a valid email verification link.');
-    await call('update', { oobCode: body.oobCode });
-    res.json({ idToken: null });
-    return;
-  }
   if (!validBody(body, ['email', 'password', 'intent'])) invalid('Expected sign-in details.');
   const { email, password, intent } = body;
   if (typeof email !== 'string' || email.length > 254 || !/^\S+@\S+\.\S+$/.test(email))

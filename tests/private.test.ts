@@ -217,6 +217,13 @@ test('registration requires email verification, then login and password reset us
       .set('X-CSRF-Token', body.csrf)
       .send({ intent, email, ...(intent === 'reset' ? {} : { password }) });
   await identity('register').expect(200, { idToken: null });
+  // Only Firebase's action handler should receive verification codes.
+  await agent
+    .post('/api/identity')
+    .set('Origin', app.url)
+    .set('X-CSRF-Token', body.csrf)
+    .send({ intent: 'verify', oobCode: 'unsupported' })
+    .expect(400);
   await agent.get('/api/tasks').expect(401);
   const authHost = 'http://127.0.0.1:9099';
   const codes = () =>
@@ -226,15 +233,10 @@ test('registration requires email verification, then login and password reset us
     (entry) => entry.email === email && entry.requestType === 'VERIFY_EMAIL',
   );
   if (!verification) throw new Error('Expected a local verification message');
-  const submitCode = () =>
-    agent
-      .post('/api/identity')
-      .set('Origin', app.url)
-      .set('X-CSRF-Token', body.csrf)
-      .send({ intent: 'verify', oobCode: verification.oobCode });
-  await submitCode().expect(200, { idToken: null });
-  await submitCode().expect(400);
-  await agent.get('/api/tasks').expect(401);
+  await request(authHost)
+    .post('/identitytoolkit.googleapis.com/v1/accounts:update?key=demo-key')
+    .send({ oobCode: verification.oobCode })
+    .expect(200);
   const result = await identity('login').expect(200);
   expect(typeof result.body.idToken).toBe('string');
   const signedIn = await exchange(app.url, result.body.idToken);
