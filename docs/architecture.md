@@ -1,5 +1,7 @@
 # System design
 
+See the [proposed private task design](private-tasks.md) for the next iteration. The current app still uses a shared list.
+
 The first release has one task list. A user can view tasks, create a task,
 edit it, complete it and delete it. See [task behavior](task-behavior.md) for the
 rules and [decisions](decisions.md) for the rationale.
