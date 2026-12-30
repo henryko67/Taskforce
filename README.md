@@ -57,7 +57,9 @@ npm run check
 
 Vitest uses a temporary PostgreSQL cluster independent of your normal data.
 Chromium submits the React form and the test checks the outgoing POST and
-resulting SQL row. Supertest exercises valid and invalid POST bodies.
+resulting SQL row. Supertest checks valid and invalid POST bodies, partial edits,
+rejected edits and repeated deletion when two tasks share a title. The tests
+compare API responses with stored rows to catch unintended writes.
 The full check also runs formatting, lint, type checks and production builds.
 
 ## Team workflow
