@@ -1,0 +1,175 @@
+openapi: 3.0.3
+info:
+  title: Shared task list
+  version: 1.0.0
+paths:
+  /api/tasks:
+    get:
+      summary: List tasks by creation time descending, then ID descending
+      operationId: listTasks
+      responses:
+        '200':
+          description: All tasks, including completed ones
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Task'
+              example: []
+        '500':
+          $ref: '#/components/responses/Failure'
+    post:
+      summary: Create an incomplete task
+      operationId: createTask
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [title, priority]
+              properties:
+                title:
+                  type: string
+                  description: Trim ASCII spaces at both ends, then require 1–200 Unicode code points. Only Unicode letters, decimal digits and ASCII spaces are allowed.
+                  example: '  Buy milk  '
+                priority:
+                  $ref: '#/components/schemas/Priority'
+      responses:
+        '201':
+          description: Saved task with trimmed title
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Task'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '500':
+          $ref: '#/components/responses/Failure'
+  /api/tasks/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    patch:
+      summary: Set completion to the requested state, including repeat requests
+      operationId: setCompletion
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [completed]
+              properties:
+                completed:
+                  type: boolean
+                  example: true
+      responses:
+        '200':
+          description: Updated task
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Task'
+              example:
+                id: 93544a3b-a16e-48ab-b947-451f008a3210
+                title: Buy milk
+                priority: medium
+                completed: true
+                createdAt: '2026-12-30T09:00:00.000Z'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '404':
+          $ref: '#/components/responses/Missing'
+        '500':
+          $ref: '#/components/responses/Failure'
+    delete:
+      summary: Delete one task
+      operationId: deleteTask
+      responses:
+        '204':
+          description: Deleted successfully, no response body
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '404':
+          $ref: '#/components/responses/Missing'
+        '500':
+          $ref: '#/components/responses/Failure'
+components:
+  schemas:
+    Priority:
+      type: string
+      enum: [low, medium, high]
+      example: medium
+    Task:
+      type: object
+      additionalProperties: false
+      required: [id, title, priority, completed, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        title:
+          type: string
+          minLength: 1
+          maxLength: 200
+        priority:
+          $ref: '#/components/schemas/Priority'
+        completed:
+          type: boolean
+        createdAt:
+          type: string
+          format: date-time
+      example:
+        id: 93544a3b-a16e-48ab-b947-451f008a3210
+        title: Buy milk
+        priority: medium
+        completed: false
+        createdAt: '2026-12-30T09:00:00.000Z'
+    Error:
+      type: object
+      additionalProperties: false
+      required: [code, message]
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+        field:
+          type: string
+  responses:
+    Invalid:
+      description: Malformed UUID or JSON, missing, unknown or invalid fields
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: INVALID_REQUEST
+            message: Invalid task ID.
+            field: id
+    Missing:
+      description: Task does not exist
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: NOT_FOUND
+            message: Task not found.
+    Failure:
+      description: Server error
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: INTERNAL_ERROR
+            message: Could not process the request.
