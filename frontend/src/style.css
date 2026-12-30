@@ -731,3 +731,9 @@ dialog::backdrop {
     flex-basis: auto;
   }
 }
+
+.access .demo-note {
+  font-size: 0.85rem;
+  line-height: 1.5;
+  max-width: 38ch;
+}

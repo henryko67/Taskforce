@@ -26,7 +26,7 @@ afterAll(async () => {
 }, 30_000);
 
 beforeEach(async () => {
-  page = await browser.newPage();
+  page = await (await browser.newContext()).newPage();
   page.context().setDefaultTimeout(10000);
   await page.goto(app.url);
   await button(page, guest).waitFor();

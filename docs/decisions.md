@@ -83,3 +83,27 @@ one shared pool per launch and keep the driver default of ten as an initial
 limit. This can queue requests under load. Before changing it or adding
 replicas, compare queue wait, tail latency and database capacity using the
 [pool sizing procedure](backend.md#how-would-we-choose-a-different-maximum).
+
+## ADR-009 · Server-side Firebase exchange and private sessions · 2026-12-31
+
+Keep the Firebase web key out of browser bundles by calling the Auth REST
+API through Express. This means Express handles passwords in transit. Never
+record request bodies. Short-lived Firebase tokens establish revocable
+opaque sessions. A cookie lets EventSource authenticate directly. Per-session
+revocation leaves independent devices connected. See [security details](authentication.md).
+
+## ADR-010 · Transactional guest imports · 2026-12-31
+
+IndexedDB coordinates guest changes across tabs without server writes. Unlike
+a localStorage read-modify-write, a transaction can freeze an import before
+another tab modifies the same list. PostgreSQL assigns canonical IDs. Retry
+receipts preserve duplicate titles while preventing duplicate deliveries.
+Lost acknowledgements require a second reconciliation step because browser
+and server cannot commit together.
+
+## ADR-011 · Owner-scoped server-sent events · 2026-12-31
+
+REST already carries mutations, so use a one-way event stream for revision
+notifications. PostgreSQL LISTEN shares updates between processes. One pool
+client stays occupied while streams exist. Refetch on reconnect because
+notifications are not durable. Keep hosting local to avoid duration billing.

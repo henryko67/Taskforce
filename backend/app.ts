@@ -1,3 +1,4 @@
+import { identity } from './identity.js';
 import { resolve } from 'node:path';
 import express, { type Express } from 'express';
 import type { Pool } from 'pg';
@@ -34,6 +35,7 @@ export function createApp(pool: Pool): Express {
     limit(600),
     express.json({ limit: '1mb' }),
   );
+  app.post('/api/identity', limit(20), identity);
   sessions(app, pool);
   app.use(['/api/tasks', '/api/events'], requireSession(pool));
   tasks(app, pool);

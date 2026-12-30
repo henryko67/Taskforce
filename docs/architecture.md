@@ -1,10 +1,9 @@
 # System design
 
-See the [proposed private task design](private-tasks.md) for the next iteration. The current app still uses a shared list.
-
-The first release has one task list. A user can view tasks, create a task,
-edit it, complete it and delete it. See [task behavior](task-behavior.md) for the
-rules and [decisions](decisions.md) for the rationale.
+[Authentication and authorization](authentication.md) explains how Express
+connects Firebase identity to owner-scoped PostgreSQL rows. Guests use
+IndexedDB and opt in to import. See [task behavior](task-behavior.md) and
+[design decisions](decisions.md).
 
 See [How the backend works](backend.md) for the startup sequence, a worked PATCH request and connection pool sizing.
 
@@ -23,14 +22,11 @@ See [How the backend works](backend.md) for the startup sequence, a worked PATCH
 1. The user selects a task's completion control. React marks the operation as
    pending and prevents a duplicate submission for that task.
 2. The client sends the task ID and the desired completed state to Express.
-3. Express validates the request. A parameterized UPDATE targets that ID and
-   returns the saved row. No matching row produces a missing-task response.
-4. React replaces its local copy with the returned task. On failure it keeps
-   the previous state visible and offers recovery. If the connection drops
-   after the write, reloading the list resolves the uncertain outcome.
-
-Only the server connects to PostgreSQL. External connections use `DATABASE_URL`. Local mode stores a generated password in `.data/password`. Keep the initial shared list local until authentication
-and access rules have been designed.
+3. Express verifies the session, CSRF value and owner, changes that row
+   and publishes a revision in one transaction. A missing or foreign task
+   returns 404.
+4. React fetches a server-confirmed snapshot. Other authenticated devices
+   refetch after receiving the revision through SSE.
 
 ## Contract and integration
 

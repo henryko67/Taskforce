@@ -9,12 +9,12 @@ borrows a connection. PostgreSQL enforces the table constraints on every write.
 
 ## Read the code in startup order
 
-| File                                        | What to look for                                                                    | Why it lives here                                                               |
-| ------------------------------------------- | ----------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
-| [server.ts](../server.ts)                   | Environment variables, port 3100, SIGINT and SIGTERM                                | Only the long-running process needs these defaults and signal handlers.         |
-| [runtime.ts](../runtime.ts)                 | `launch()` returns `{ url, pool, close }`                                           | The server and tests can start the same stack with different storage and ports. |
-| [backend/migrate.ts](../backend/migrate.ts) | Reads [001_tasks.sql](../backend/migrations/001_tasks.sql) and calls `pool.query()` | Startup checks database access and prepares the table before accepting traffic. |
-| [backend/app.ts](../backend/app.ts)         | `createApp(pool)`, validation, routes and errors                                    | Route handlers use the supplied pool without knowing how PostgreSQL started.    |
+| File                                        | What to look for                                      | Why it lives here                                                               |
+| ------------------------------------------- | ----------------------------------------------------- | ------------------------------------------------------------------------------- |
+| [server.ts](../server.ts)                   | Environment variables, port 3100, SIGINT and SIGTERM  | Only the long-running process needs these defaults and signal handlers.         |
+| [runtime.ts](../runtime.ts)                 | `launch()` returns `{ url, pool, close }`             | The server and tests can start the same stack with different storage and ports. |
+| [backend/migrate.ts](../backend/migrate.ts) | Runs ordered SQL migrations in one locked transaction | Startup checks database access and prepares the table before accepting traffic. |
+| [backend/app.ts](../backend/app.ts)         | `createApp(pool)`, validation, routes and errors      | Route handlers use the supplied pool without knowing how PostgreSQL started.    |
 
 ```mermaid
 flowchart TD
@@ -45,7 +45,7 @@ a plausible response without saving anything.
 ### Who starts and stops PostgreSQL?
 
 - **Local mode.** The runtime starts a real PostgreSQL process on loopback.
-  The cluster lives in `.data/postgres` and the generated password in
+  The emulator uses .data/demo. In live local mode the cluster lives in `.data/postgres` and the generated password in
   `.data/password`. Restarting the app reuses the cluster. Keep both private.
 - **External mode.** The entry point passes `DATABASE_URL` to the runtime.
   The app still runs the schema SQL, so use a dedicated database. The
@@ -56,11 +56,10 @@ to finish before ending the pool. It then stops PostgreSQL only if this
 runtime started it. Startup failures also enter cleanup. An occupied connection
 that never returns can delay shutdown.
 
-**Schema limitation.** The current migration runs one SQL file on startup.
-`CREATE TABLE IF NOT EXISTS` handles a fresh database and repeat starts.
-It cannot add a new column to an existing table. Before changing the schema,
-add ordered migration execution and record applied versions. Adding a second
-file alone has no effect today.
+The migration runner serializes startup with an advisory lock. It records
+applied filenames in schema_migrations. Register each new migration in the
+runner. The second migration quarantines formerly shared tasks. See
+[database ownership](database.md) and [session checks](authentication.md).
 
 ## Follow a task edit from React to SQL
 
@@ -74,21 +73,17 @@ Content-Type: application/json
 {"priority":"high"}
 ```
 
-1. Express parses JSON under `/api`. The ID handler checks UUID syntax.
-   A malformed ID gets HTTP 400 before any SQL runs.
-2. `parseTask` checks that the object has at least one allowed key and that
-   every supplied value is valid. Sending a valid title alongside an invalid
-   priority rejects the entire edit. See [field rules](task-behavior.md).
-3. The handler sends one statement through `pool.query`. Values travel
-   separately from the SQL text. The placeholders below correspond to title,
-   priority, completion and ID, in that order.
+The example omits the required cookie, Origin and X-CSRF-Token. Express
+verifies them, checks UUID syntax, validates the supplied fields and locks
+the owner and session in one transaction. The task statement uses bound
+parameters for owner, ID, title, priority and completion in that order.
 
 ```sql
 UPDATE tasks
-SET title = COALESCE($1, title),
-    priority = COALESCE($2, priority),
-    completed = COALESCE($3, completed)
-WHERE id = $4
+SET title = COALESCE($3, title),
+    priority = COALESCE($4, priority),
+    completed = COALESCE($5, completed)
+WHERE owner_id = $1 AND id = $2
 RETURNING id, title, priority, completed, created_at AS "createdAt";
 ```
 
@@ -111,12 +106,9 @@ sends only completion. There is no version check for competing edits.
 | GET /api/tasks         | SELECT ordered by creation time and ID | Stable ordering even when times match. Fetching every row suits a small list. A growing list would need pagination. |
 | DELETE /api/tasks/{id} | DELETE by ID, then inspect rowCount    | The affected row count distinguishes 204 from 404 without a separate existence check.                               |
 
-The UI gives fast feedback. Express must repeat validation because a direct
-HTTP client can bypass React. SQL constraints cover required values, priority,
-title length and trimming. The character allowlist lives in application code.
-The [OpenAPI document](../backend/openapi.yaml) describes the interface and
-powers Swagger UI. The handwritten Express handlers enforce it. The app has
-no user authentication or per-task permissions.
+The API validates each write even when a client bypasses React. SQL enforces
+constraints and the application scopes all private operations by owner.
+[OpenAPI](../backend/openapi.yaml) documents the routes. The handlers enforce them.
 
 ## Why use a pool instead of one persistent connection?
 
@@ -141,11 +133,10 @@ need a lock on the same row, another connection cannot remove the lock wait.
 
 ### What does new pg.Pool do here?
 
-The constructor creates a manager. It starts empty. The migration makes
-the first query, so startup normally opens the first connection. Each route
-uses `pool.query()`, which borrows a client and releases it when the query
-finishes. If all clients are busy, the pool grows up to its limit. Further
-requests queue in arrival order until a client is available.
+The pool starts empty. Project binding opens the first connection.
+Single statements can borrow clients with pool.query(). Transactions reserve
+one client until completion and the event listener holds one while active.
+If all clients are busy, additional requests wait.
 
 Our [runtime](../runtime.ts) leaves these [driver settings](https://node-postgres.com/apis/pool)
 at their defaults.
@@ -157,12 +148,10 @@ at their defaults.
 | idleTimeoutMillis       | 10,000                 | A client sitting unused for ten seconds can be closed.                                       |
 | connectionTimeoutMillis | No configured deadline | A request can wait indefinitely for a client. SQL execution timeouts are a separate concern. |
 
-**When one query becomes several.** Each current write is one atomic SQL
-statement. If a future write must also insert an audit entry in a separate
-statement, acquire one client with `pool.connect()`. Use that same client for
-BEGIN, both writes and COMMIT. Roll back on failure and release the client in
-a finally block. Separate calls to `pool.query()` can use different sessions
-and split the transaction. See [node-postgres transactions](https://node-postgres.com/features/transactions).
+**Transactions.** [The transaction helper](../backend/db.ts) uses one client
+for BEGIN, owner checks, the task operation, revision update and COMMIT.
+On failure it rolls back and always releases the connection. Independent calls
+to pool.query() could land on different sessions.
 
 ### How would we choose a different maximum?
 

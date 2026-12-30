@@ -1,15 +1,34 @@
 # PostgreSQL reference
 
-The app owns one table, `tasks`. Each row represents one task in the shared
-list. The All, Active and Completed views filter the same rows. Changing a
-task's status updates a boolean. Deleting a task removes the row permanently.
-There are no user, priority or history tables and no foreign keys.
+See the [private schema](../backend/migrations/002_private.sql). Guest lists
+stay in browser IndexedDB until explicit import. Account records live here.
+
+```mermaid
+erDiagram
+  owners ||--o{ tasks : owns
+  owners ||--o{ sessions : authenticates
+  owners ||--o{ receipts : retries
+  owners ||--o{ sources : imports
+```
+
+| Table             | Columns and purpose                                                                      |
+| ----------------- | ---------------------------------------------------------------------------------------- |
+| owners            | id (UUID), uid (unique Firebase identity), email and revision (bigint list version)      |
+| sessions          | digest (hashed cookie), owner_id, auth_time (epoch seconds), checked_at and expires_at   |
+| receipts          | owner_id and request_key identify a fingerprint and JSON result for retries              |
+| sources           | owner_id and source_key identify a fingerprint and original task_id to prevent re-import |
+| legacy_tasks      | Original unowned rows quarantined during upgrade. No HTTP route accesses this table.     |
+| schema_migrations | Applied SQL filenames, recorded within the migration transaction                         |
+| taskforce_project | Singleton project_id guard against accidental cross-project use                          |
+
+Receipts outlive task deletion. A create receipt can retain the initial task
+title. Restrict database access and define retention before production.
 
 ## Data dictionary
 
 The [schema SQL](../backend/migrations/001_tasks.sql) defines the columns.
 Every column is required in the stored row. The client supplies only title
-and priority on creation. PostgreSQL fills the other three values.
+and priority on creation. Express supplies owner_id from the session. PostgreSQL fills the other three values.
 
 | SQL column | API field | PostgreSQL type | Default           | Meaning and constraints                                                                                                |
 | ---------- | --------- | --------------- | ----------------- | ---------------------------------------------------------------------------------------------------------------------- |
@@ -18,15 +37,15 @@ and priority on creation. PostgreSQL fills the other three values.
 | priority   | priority  | text            | None              | CHECK allows exactly low, medium or high. Medium is a UI selection, not a database default.                            |
 | completed  | completed | boolean         | false             | True marks completion. Setting false reopens the task.                                                                 |
 | created_at | createdAt | timestamptz     | clock_timestamp() | Creation instant assigned when the row is inserted. Edits leave it unchanged. The API returns an ISO timestamp in UTC. |
+| owner_id   | internal  | uuid            | None              | Foreign key to owners.id. Never supplied by the browser.                                                               |
 
-The primary key creates a unique index on id. The migration defines no other
-indexes. The list query orders by created_at descending, then id descending
+The primary key indexes id. The composite index covers owner_id, created_at DESC and id DESC. The list query orders by created_at descending, then id descending
 to break ties. A UUID tie-breaker provides consistent ordering without
 implying which tied row was inserted first.
 
 ## Which layer checks what?
 
-The [Express handlers](../backend/app.ts) accept Unicode letters, decimal digits
+The [Express handlers](../backend/tasks.ts) accept Unicode letters, decimal digits
 and ordinary spaces in titles. They trim outer spaces before writing. The SQL
 constraint checks length and outer spaces but does not enforce the character
 allowlist. For example, the API rejects `Buy milk!` even though the database
@@ -39,7 +58,7 @@ full HTTP rules.
 
 ## Connection settings
 
-[server.ts](../server.ts) reads two environment variables. [runtime.ts](../runtime.ts)
+[server.ts](../server.ts) uses database and HTTP settings alongside [identity configuration](authentication.md). [runtime.ts](../runtime.ts)
 uses the resulting settings to choose the database.
 
 | Setting      | Default | Purpose                                                                                                    |
@@ -48,6 +67,8 @@ uses the resulting settings to choose the database.
 | PORT         | 3100    | HTTP port for React, Express and Swagger. Changing it does not set the PostgreSQL port.                    |
 
 ### Local database
+
+The paths below are for live mode. Emulator mode substitutes `.data/demo/` for `.data/`.
 
 - Host is `127.0.0.1`. Database and role are both `postgres`.
 - The runtime picks a free TCP port on each launch. To find the active port
@@ -94,7 +115,7 @@ WHERE conrelid = 'tasks'::regclass AND contype IN ('p', 'c')
 ORDER BY conname;
 ```
 
-Compare the three tab counts with the stored data without exposing task titles.
+Inspect global counts as a database administrator. The UI only shows one owner at a time.
 
 ```sql
 SELECT count(*) AS total,
@@ -104,6 +125,5 @@ FROM tasks;
 ```
 
 If a column differs from this reference, check the connected instance first.
-The [migration runner](../backend/migrate.ts) creates a missing table but
-does not reconcile an existing one. See [backend lifecycle](backend.md) for
-startup, connection pooling and schema evolution.
+The [migration runner](../backend/migrate.ts) serializes migrations and records
+each applied version. Back up persistent data before upgrading.

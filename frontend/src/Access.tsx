@@ -93,6 +93,12 @@ export function Access({
           wherever you go.
         </h1>
         <p>Sign in to keep your list in sync across devices.</p>
+        {document.querySelector('meta[name="local-auth"]') && (
+          <p className="demo-note">
+            <strong>Local demo</strong> · Use a test email and a disposable password. No emails are
+            sent.
+          </p>
+        )}
       </section>
       <section className="access-panel">
         <h2>{reset ? 'Reset password' : label}</h2>

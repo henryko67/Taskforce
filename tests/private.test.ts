@@ -204,3 +204,47 @@ test('SSE reports only the subscribed owner revision after commit', async () => 
     await stream.return(undefined);
   }
 }, 15000);
+
+test('registration requires email verification, then login and password reset use the emulator', async () => {
+  const email = randomUUID() + '@example.test';
+  const password = randomUUID();
+  const agent = request.agent(app.url);
+  const { body } = await agent.get('/api/session').expect(200);
+  const identity = (intent: string) =>
+    agent
+      .post('/api/identity')
+      .set('Origin', app.url)
+      .set('X-CSRF-Token', body.csrf)
+      .send({ intent, email, ...(intent === 'reset' ? {} : { password }) });
+  await identity('register').expect(200, { idToken: null });
+  await agent.get('/api/tasks').expect(401);
+  const authHost = 'http://127.0.0.1:9099';
+  const codes = () =>
+    request(authHost).get('/emulator/v1/projects/demo-taskforce/oobCodes').expect(200);
+  type Code = { email: string; requestType: string; oobCode: string };
+  const verification = ((await codes()).body.oobCodes as Code[]).find(
+    (entry) => entry.email === email && entry.requestType === 'VERIFY_EMAIL',
+  );
+  if (!verification) throw new Error('Expected a local verification message');
+  await request(authHost)
+    .post('/identitytoolkit.googleapis.com/v1/accounts:update?key=demo-key')
+    .send({ oobCode: verification.oobCode })
+    .expect(200);
+  const result = await identity('login').expect(200);
+  expect(typeof result.body.idToken).toBe('string');
+  const signedIn = await exchange(app.url, result.body.idToken);
+  expect(signedIn.status).toBe(200);
+  await identity('reset').expect(200, { idToken: null });
+  expect(
+    ((await codes()).body.oobCodes as Code[]).some(
+      (entry) => entry.email === email && entry.requestType === 'PASSWORD_RESET',
+    ),
+  ).toBe(true);
+});
+
+test('invalid tokens cannot create sessions and config is not published', async () => {
+  await request(app.url).get('/api/config').expect(404);
+  const response = await exchange(app.url, 'invalid');
+  expect(response.status).toBe(401);
+  expect(response.body.code).toBe('UNAUTHORIZED');
+});

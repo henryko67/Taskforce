@@ -77,18 +77,11 @@ export async function launch({
       pool = new pg.Pool(config);
     }
     pool.on('error', (err) => console.error('Idle database connection failed', err.message));
-    await bindProject(pool, config.firebase.projectId);
+    await bindProject(pool, config.projectId);
     await migrate(pool);
     app = createApp(pool);
     const outer = express();
     outer.disable('x-powered-by');
-    const connections = config.emulatorUrl
-      ? [config.emulatorUrl]
-      : [
-          'https://identitytoolkit.googleapis.com',
-          'https://securetoken.googleapis.com',
-          'https://www.googleapis.com',
-        ];
     outer.use(
       helmet({
         strictTransportSecurity: false,
@@ -97,7 +90,7 @@ export async function launch({
             defaultSrc: ["'self'"],
             scriptSrc: ["'self'"],
             styleSrc: ["'self'", "'unsafe-inline'"],
-            connectSrc: ["'self'", ...connections],
+            connectSrc: ["'self'"],
             imgSrc: ["'self'", 'data:'],
             frameAncestors: ["'none'"],
             objectSrc: ["'none'"],
@@ -106,7 +99,15 @@ export async function launch({
         },
       }),
     );
-    outer.get('/api/config', (_req, res) => res.set('Cache-Control', 'no-store').json(config));
+    if (config.emulatorUrl) {
+      outer.get(['/', '/index.html'], async (_req, res) => {
+        const html = await readFile(resolve('frontend/dist/index.html'), 'utf8');
+        res
+          .set('Cache-Control', 'no-store')
+          .type('html')
+          .send(html.replace('<head>', '<head><meta name="local-auth" content="emulator">'));
+      });
+    }
     outer.use(app);
     app.use(express.static(resolve('frontend/dist')));
     server = outer.listen(port, host);

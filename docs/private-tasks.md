@@ -1,6 +1,6 @@
 # Private tasks and live updates
 
-Proposed design · 2026-12-31 · No runtime changes yet
+Design goals · See [implemented behavior and limitations](authentication.md).
 
 ## What the user sees
 
@@ -25,16 +25,13 @@ for Express. Serve the UI and API on one origin.
 | sessionStorage  | Also script-readable and scoped to one tab. Independent tabs complicate sign-in and logout.                                                 |
 | HttpOnly cookie | Shared by same-origin tabs, sent with same-origin EventSource and inaccessible to JavaScript. Requires CSRF protection and explicit expiry. |
 
-1. Configure Firebase Web Auth with in-memory persistence. After interactive
-   login, send a fresh ID token to POST /api/session over HTTPS. Verify with
-   the Firebase Admin SDK, including revocation and recent authentication.
-   Use verified UID as the identity key. Require verified email for password
-   accounts before granting access or transferring tasks.
+1. Forward sign-in through Express to Firebase Auth REST. Keep the web key
+   server-side. Exchange the short-lived ID token via POST /api/session.
+   Verify recent authentication, revocation and email with Firebase Admin.
 2. Resolve the UID to an internal owner UUID using a unique index. Issue a
    random opaque session ID in a Secure, HttpOnly, SameSite=Lax, host-only
    cookie with Path=/. Store only a digest on the server. Rotate on login
-   and account change. Clear the temporary Firebase client sign-in after
-   successful exchange. Use __session if deployed behind Firebase Hosting.
+   and account change. Keep the exchange token in memory only. Use __session if deployed behind Firebase Hosting.
 3. Apply origin checks and session-bound CSRF protection to all mutations,
    including login, logout and imports. Reject unexpected content types.
    Never put credentials in stream URLs. Return private responses with
@@ -57,22 +54,10 @@ table for guests or automatic 30-day purge. While in local mode, keep task
 operations in the browser. Do not start an account event stream or send task
 data, counts or identifiers to APIs, logs, telemetry or crash reports.
 
-Use [localStorage](https://developer.mozilla.org/en-US/docs/Web/API/Window/localStorage)
-for a small guest list that survives browser restarts. Store a single versioned
-JSON document under a dedicated key, separate from the theme. Do not duplicate
-tasks in sessionStorage, IndexedDB, browser history or caches. sessionStorage
-is tab-specific. IndexedDB adds value if large lists or complex transactions
-later make synchronous whole-list writes too expensive.
-
-Serialize guest writes, import transitions and cleanup across tabs with
-[Web Locks](https://developer.mozilla.org/en-US/docs/Web/API/Web_Locks_API).
-Inside the lock reread current storage, validate the list generation and state,
-then replace the document once or remove its key. Never let an obsolete tab
-recreate a removed list. Use fresh list IDs on explicit creation. Signal
-changes without task data through BroadcastChannel and storage events.
-Recheck on restoration. If coordination or storage fails, fail closed on import,
-warn about unsaved changes and never silently discard a draft.
-
+Use IndexedDB for the local list. One read-write transaction coordinates
+each edit or pending import transition across tabs. Recheck the generation
+inside the transaction. Signal changes through BroadcastChannel without
+including task data. Keep theme preferences in localStorage.
 Explain that anyone using the same browser profile can open the local list.
 It survives ordinary restarts but has no cross-device backup. Clearing site
 data, eviction or ending private browsing may lose it. If durable storage is
@@ -94,10 +79,10 @@ local mode on logout or connection failure.
 
 ### Import protocol
 
-1. Confirm the destination and import the whole guest list. Under the lock
+1. Confirm the destination and import the whole guest list. In a transaction
    change the sole guest document to pending, with a stable batch key and
    opaque destination binding. Freeze all local writes to this list. Release
-   the lock before network I/O. A pending list cannot be displayed in guest
+   the transaction before network I/O. A pending list cannot be displayed in guest
    mode, reimported by another account or restored from a stale tab.
 
 2. Send the snapshot to POST /api/tasks/import. Check session, CSRF, intended
@@ -108,7 +93,7 @@ local mode on logout or connection failure.
    with request fingerprints. A matching retry returns the prior mapping.
    Reject conflicting key reuse. Retain receipts independently of task deletion
    so a delayed retry cannot resurrect a deleted task.
-4. After the server confirms the complete batch, reacquire the lock and
+4. After the server confirms the complete batch, begin a new transaction and
    verify the matching pending generation. Remove the entire guest key,
    including source IDs, batch key and import metadata. Clear drafts, editor
    state and in-memory copies across tabs. Verify cleanup before declaring
@@ -119,7 +104,7 @@ local mode on logout or connection failure.
    the original HTTP response was lost. A confirmed rollback allows recovery.
    If cleanup fails, report that it is incomplete and retry. Never silently
    restore the list on logout. The browser cannot guarantee immediate local
-   erasure when it crashes or storage is unavailable. Pending localStorage
+   erasure when it crashes or storage is unavailable. Pending IndexedDB data
    remains accessible to someone inspecting the browser profile until removal.
 
 Example: importing a local Buy milk into an account with Buy milk yields two

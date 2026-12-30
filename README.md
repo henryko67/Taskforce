@@ -1,6 +1,6 @@
 # ToDo · Taskforce
 
-A shared task list for exploring multi-agent development. Create a task with a
+Private account lists and browser-local guest tasks for exploring multi-agent development. Create a task with a
 priority, edit it, mark it complete or reopen it. Filter by status and use the
 row menu to edit or delete a task from any view.
 
@@ -17,32 +17,35 @@ npm run dev
 ```
 
 Open [Taskforce](http://127.0.0.1:3100) or [Swagger UI](http://127.0.0.1:3100/docs/).
-The development command compiles React once and starts Express. Restart after
-source changes. To run compiled server code, use `npm run build` then `npm start`.
+The demo runs a local Firebase Auth emulator and PostgreSQL. Use **Continue as guest**
+or register a disposable address ending in `@example.test` with a unique test
+password. In another terminal in this checkout, verify the test address, then
+sign in. For example, if you registered reader@example.test, run
 
-The default configuration starts a PostgreSQL process on loopback and saves
-your tasks and a generated database password under ignored `.data/`. Keep this
-directory private. Set `DATABASE_URL` to use a dedicated PostgreSQL 13+ database
-with table creation privileges instead. Startup applies the schema automatically.
-Set `PORT` to change the HTTP port. There is no login. Anyone with API access
-can read and change the entire list, so keep this development app local.
+```sh
+npm run demo:verify -- reader@example.test
+```
+
+The emulator sends no real email. Demo accounts reset on emulator restart.
+Never enter real credentials in demo mode. Live login requires separate
+[Admin credentials and server configuration](docs/authentication.md).
+On an existing live database, back up first. Previously shared tasks are
+preserved in legacy_tasks without assigning them to the first account.
 
 ## API
 
-Send JSON for writes. Both title and priority are required when creating a task.
+See [OpenAPI](backend/openapi.yaml) for all 11 operations, including verification,
+session revocation, guest import and live events. Sign in before calling task
+routes. Mutations require a matching Origin and X-CSRF-Token. Creation and
+import also require a unique Idempotency-Key per intended operation.
+Reuse that key when retrying the same submission.
 
-```sh
-curl -i http://127.0.0.1:3100/api/tasks \
-  -H 'Content-Type: application/json' \
-  -d '{"title":"Review sprint 2","priority":"high"}'
-```
-
-| Method | Path            | Success                          |
-| ------ | --------------- | -------------------------------- |
-| POST   | /api/tasks      | 201 with the new task            |
-| GET    | /api/tasks      | 200 with all tasks, newest first |
-| PATCH  | /api/tasks/{id} | 200 with the updated task        |
-| DELETE | /api/tasks/{id} | 204 without a body               |
+| Method | Path            | Success                           |
+| ------ | --------------- | --------------------------------- |
+| POST   | /api/tasks      | 201 with the new task             |
+| GET    | /api/tasks      | 200 with your tasks, newest first |
+| PATCH  | /api/tasks/{id} | 200 with the updated task         |
+| DELETE | /api/tasks/{id} | 204 without a body                |
 
 PATCH accepts any nonempty subset of title, priority and completed. See the
 [OpenAPI contract](backend/openapi.yaml) and [validation rules](docs/task-behavior.md).
@@ -55,7 +58,7 @@ npm test
 npm run check
 ```
 
-Each Vitest file starts a disposable PostgreSQL cluster independent of your
+Each Vitest suite starts a disposable PostgreSQL cluster independent of your
 normal data. The suites cover the following behaviors.
 
 - [Creation and writes](tests/create.test.ts) checks browser submission against
@@ -64,6 +67,8 @@ normal data. The suites cover the following behaviors.
   completion, reopening and concurrent edits to separate fields.
 - [Browser cases](tests/frontend.test.ts) covers retry after a failed save,
   theme persistence and task filters.
+- [Security](tests/private.test.ts) checks identity, CSRF, ownership, SSE and retry behavior.
+- [Guest migration](tests/guest.test.ts) checks local privacy, import, logout and reconnection.
 - [Restart](tests/restart.test.ts) stops both Express and PostgreSQL and
   verifies the edited task after reopening the same data directory.
 

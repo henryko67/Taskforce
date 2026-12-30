@@ -1,0 +1,88 @@
+# Authentication and authorization
+
+[The API contract](../backend/openapi.yaml) describes the wire format. The
+[privacy design](private-tasks.md) explains why the application has both local
+and signed-in modes. The two modes never share a task cache.
+
+## Development and live authentication
+
+Run `npm run dev` for the loopback-only demo. It uses a demo project on port 9098. The separate test emulator runs on 9099. [Emulated tokens](https://firebase.google.com/docs/emulator-suite/connect_auth)
+are unsigned. Never trust these outside a throwaway local environment. Each
+emulator starts with fresh accounts. Guest data remains in the browser. The
+development SQL cluster is separate from the live cluster and may contain
+orphaned demo tasks after an emulator restart.
+
+For live Firebase, enable only Email/Password in the intended Spark project.
+Use an owner-readable, ignored `.env` at the checkout root with
+`FIREBASE_PROJECT_ID` and `FIREBASE_WEB_API_KEY`. Provide
+[Firebase Admin Application Default Credentials](https://firebase.google.com/docs/admin/setup)
+with access to look up Firebase Auth users in that project. Where file-based
+credentials are necessary, set `GOOGLE_APPLICATION_CREDENTIALS` to a private
+absolute path outside the repository. Firebase CLI login alone does not
+configure the Admin SDK. Never use a VITE_ prefix for secrets.
+
+Run `npm run build` then `npm start`. The live entry point checks Admin access
+before opening a database. The server binds to loopback. For any deployment
+beyond the developer machine, require HTTPS, secure cookies, a trusted origin
+and explicit proxy configuration. Never log request bodies, headers, provider
+URLs, verification links, reset codes or environment files. No hosting,
+paid cloud database or SMS service is required.
+
+## One sign-in from start to finish
+
+1. The browser gets a pre-login HttpOnly nonce and a CSRF value from
+   GET /api/session. This creates no owner or guest record.
+2. [Express](../backend/identity.ts) checks the origin and CSRF header before
+   forwarding the email and password to a fixed [Firebase Auth REST endpoint](https://firebase.google.com/docs/reference/rest/auth).
+   This keeps the project web key off the application frontend. The tradeoff
+   is that Express handles the password in transit. It never saves it. The
+   refresh token stays out of the response. Registration triggers verification.
+3. A verified login returns a short-lived Firebase ID token. React keeps it
+   only while exchanging it at POST /api/session. [Admin verification](../identity.ts)
+   checks issuer, revocation, account status, email and recent authentication.
+   The server resolves the Firebase UID to an owner, rotates the cookie and
+   stores only the digest of the random session ID.
+4. A remembered session lasts at most seven days. Otherwise the browser session
+   cookie has a twelve-hour server limit. The browser can restore session cookies
+   after restarting. Each new account session gets a fresh CSRF value in memory.
+5. [Session middleware](../backend/session.ts) checks the database and rechecks
+   Firebase on use after one minute. A password change therefore has a detection
+   window. A revoked session cannot open a stream or read or write tasks. A
+   foreign task ID returns 404. Every mutation requires an exact Origin and the
+   cookie-bound X-CSRF-Token. Task creation and import also require a UUID
+   Idempotency-Key.
+
+## Logout and live updates
+
+A normal logout revokes the current session only. Sign out everywhere revokes
+every session for the same owner. React aborts requests, clears the task UI
+and signals sibling tabs via BroadcastChannel. A database trigger tells Express
+to close the affected streams. If disconnected, keep the initiating tab open
+until the sign-out retry succeeds. A closed offline tab cannot revoke a cookie
+on the server.
+
+The server uses one checked-out LISTEN connection per active Express instance.
+Task transactions advance an owner revision and publish a notification.
+[EventSource](../frontend/src/api.ts) carries revisions, never task titles.
+Authenticated GETs return the task list and X-Revision in a consistent snapshot.
+The client refreshes on newer revisions, reconnects and periodically reconciles.
+The browser hides account rows during connection loss. There is no offline
+account store.
+
+## Browser data and guest imports
+
+The theme is the only localStorage preference. sessionStorage is unused.
+[IndexedDB](../frontend/src/guest.ts) holds one local list and any pending
+import marker. Anyone sharing that profile can open an unimported list.
+A guest can work without a server after the application loads. An initial
+session check may contact Express. Guest task contents never leave the browser
+before confirmation.
+
+Import freezes a snapshot with a destination and retry key in one transaction.
+The server validates up to 500 records, issues new UUIDs and commits all rows
+and receipts together. Identical titles are valid. Replaying the same key
+returns the committed result, and a source receipt prevents copying the same
+record under another retry key for the same owner. Only after confirmation
+does IndexedDB delete the entire snapshot. Lost acknowledgements leave it
+locked until the same account reconciles it. Local records are removed at
+the application level. Browser storage does not promise forensic erasure.
