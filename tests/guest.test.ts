@@ -135,7 +135,11 @@ test('explicit transfer clears both tabs and normal logout leaves another browse
   await tab.reload();
   await rows(tab).nth(1).waitFor();
   expect(await input(tab).inputValue()).toBe('');
+  await page.goto(app.url + '/?signedIn');
+  await rows(page).nth(1).waitFor();
   await button(page, 'Sign out').click();
+  await button(page, guest).waitFor();
+  await page.goBack();
   for (const current of [page, tab]) {
     await button(current, guest).waitFor();
     expect(await rows(current).count()).toBe(0);
