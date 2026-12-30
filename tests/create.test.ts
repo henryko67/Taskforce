@@ -2,16 +2,18 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium } from 'playwright';
-import request from 'supertest';
+import { client, login, type Session, authenticate } from './auth.js';
 import { afterAll, beforeAll, expect, test } from 'vitest';
 import { launch } from '../runtime.js';
 
+let session: Session;
 let directory: string;
 let app: Awaited<ReturnType<typeof launch>>;
 
 beforeAll(async () => {
   directory = await mkdtemp(join(tmpdir(), 'todo-create-'));
   app = await launch({ directory });
+  session = await login(app.url);
 }, 30_000);
 
 afterAll(async () => {
@@ -42,6 +44,7 @@ test('the built form posts the chosen priority and shows the saved task', async 
   try {
     const page = await browser.newPage();
     page.setDefaultTimeout(10_000);
+    await authenticate(page.context(), session);
     await page.goto(app.url);
     const title = 'Buy milk 2';
     const priority = 'high';
@@ -68,7 +71,7 @@ test.each([
   { title: '  우유  ٢  ', priority: 'medium' },
   { title: '  ' + '𐐀'.repeat(200) + '  ', priority: 'high' },
 ])('POST accepts a valid $priority task', async ({ title, priority }) => {
-  const response = await request(app.url)
+  const response = await client(session)
     .post('/api/tasks')
     .send({ title, priority })
     .expect('Content-Type', /json/)
@@ -96,7 +99,7 @@ test.each([
 ] as const)('POST rejects %s without inserting a task', async (_, payload) => {
   const count = async () => (await app.pool.query('SELECT count(*) FROM tasks')).rows;
   const before = await count();
-  const response = await request(app.url)
+  const response = await client(session)
     .post('/api/tasks')
     .send(payload)
     .expect('Content-Type', /json/)
@@ -112,7 +115,7 @@ test.each([
 
 async function createFixture(title: string) {
   const priority = 'medium';
-  const response = await request(app.url).post('/api/tasks').send({ title, priority }).expect(201);
+  const response = await client(session).post('/api/tasks').send({ title, priority }).expect(201);
   const body: unknown = response.body;
   if (
     !body ||
@@ -139,9 +142,9 @@ test('PATCH preserves omitted fields and rejects a mixed update atomically', asy
   const task = await createFixture('Water plants');
   const path = `/api/tasks/${task.id}`;
   const completed = { ...task, completed: true };
-  await request(app.url).patch(path).send({ completed: true }).expect(200, completed);
+  await client(session).patch(path).send({ completed: true }).expect(200, completed);
 
-  const rejected = await request(app.url)
+  const rejected = await client(session)
     .patch(path)
     .send({ title: 'Water trees', priority: 'urgent' })
     .expect(400);
@@ -156,11 +159,11 @@ test('DELETE removes only the selected duplicate and returns 404 on retry', asyn
   const other = await createFixture(target.title);
   expect(other.id).not.toBe(target.id);
   const path = `/api/tasks/${target.id}`;
-  await request(app.url).delete(path).expect(204);
-  const retry = await request(app.url).delete(path).expect(404);
+  await client(session).delete(path).expect(204);
+  const retry = await client(session).delete(path).expect(404);
   expect(retry.body).toMatchObject({ code: 'NOT_FOUND' });
 
-  const list = await request(app.url).get('/api/tasks').expect(200);
+  const list = await client(session).get('/api/tasks').expect(200);
   expect(list.body).toContainEqual(other);
   expect(list.body).not.toContainEqual(expect.objectContaining({ id: target.id }));
   expect(await storedTasks(target.id, other.id)).toStrictEqual([

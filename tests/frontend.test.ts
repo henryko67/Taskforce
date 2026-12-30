@@ -1,3 +1,4 @@
+import { authenticate, login, type Session } from './auth.js';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -8,12 +9,14 @@ import { launch } from '../runtime.js';
 let directory: string;
 let app: Awaited<ReturnType<typeof launch>>;
 let browser: Browser;
+let session: Session;
 let page: Page;
 
 beforeAll(async () => {
   directory = await mkdtemp(join(tmpdir(), 'todo-frontend-'));
   app = await launch({ directory });
   browser = await chromium.launch();
+  session = await login(app.url);
 }, 30_000);
 
 afterAll(async () => {
@@ -26,7 +29,9 @@ beforeEach(async () => {
   await app.pool.query('TRUNCATE tasks');
   page = await browser.newPage({ colorScheme: 'light' });
   page.setDefaultTimeout(10_000);
+  await authenticate(page.context(), session);
   await page.goto(app.url);
+  await page.getByRole('textbox', { name: 'Task title' }).waitFor();
 }, 30_000);
 
 afterEach(async () => {
@@ -49,14 +54,15 @@ test('a failed submission keeps the title and priority for a successful retry', 
   await input.fill(title);
   await priority.selectOption('high');
   // Intercept just the first submission so the retry reaches the real API.
-  await page.route(
-    '**/api/tasks',
-    (route) =>
-      route.fulfill({
-        status: 500,
-        json: { code: 'INTERNAL_ERROR', message: 'Could not save task.' },
-      }),
-    { times: 1 },
+  await page.route('**/api/tasks', (route) =>
+    route.request().method() === 'POST'
+      ? route
+          .fulfill({
+            status: 500,
+            json: { code: 'INTERNAL_ERROR', message: 'Could not save task.' },
+          })
+          .then(() => page.unroute('**/api/tasks'))
+      : route.continue(),
   );
   await submit.click();
   const alert = page.getByRole('alert');
@@ -69,7 +75,7 @@ test('a failed submission keeps the title and priority for a successful retry', 
   await submit.click();
   await page.getByRole('checkbox', { name: title }).waitFor();
   expect(await alert.count()).toBe(0);
-  expect(await input.inputValue()).toBe('');
+  await expect.poll(() => input.inputValue(), { timeout: 5000 }).toBe('');
   const { rows } = await app.pool.query('SELECT title, priority FROM tasks');
   expect(rows).toEqual([{ title, priority: 'high' }]);
 }, 30_000);
