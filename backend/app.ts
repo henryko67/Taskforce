@@ -41,7 +41,7 @@ const handleError: ErrorRequestHandler = (error: unknown, _req, res, next) => {
 export function createApp(pool: Pool): Express {
   const app = express();
   app.get('/openapi.yaml', (_req, res) => {
-    res.type('application/yaml').sendFile(resolve('backend/openapi.yaml'));
+    res.type('application/yaml').sendFile('openapi.yaml', { root: resolve('backend') });
   });
   app.use('/docs', swaggerUi.serve, swaggerUi.setup(null, { swaggerUrl: '/openapi.yaml' }));
 
