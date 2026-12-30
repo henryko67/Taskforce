@@ -57,12 +57,21 @@ table for guests or automatic 30-day purge. While in local mode, keep task
 operations in the browser. Do not start an account event stream or send task
 data, counts or identifiers to APIs, logs, telemetry or crash reports.
 
-Use a common task interface with separate local and account implementations.
-Prefer [IndexedDB](https://developer.mozilla.org/en-US/docs/Web/API/IndexedDB_API)
-for local records because its transactions coordinate edits and import state
-across tabs. Keep the theme in localStorage. Leave sessionStorage unused.
-After a local transaction commits, signal other tabs with BroadcastChannel
-and let them reread the local list. Refresh on tab restoration too.
+Use [localStorage](https://developer.mozilla.org/en-US/docs/Web/API/Window/localStorage)
+for a small guest list that survives browser restarts. Store a single versioned
+JSON document under a dedicated key, separate from the theme. Do not duplicate
+tasks in sessionStorage, IndexedDB, browser history or caches. sessionStorage
+is tab-specific. IndexedDB adds value if large lists or complex transactions
+later make synchronous whole-list writes too expensive.
+
+Serialize guest writes, import transitions and cleanup across tabs with
+[Web Locks](https://developer.mozilla.org/en-US/docs/Web/API/Web_Locks_API).
+Inside the lock reread current storage, validate the list generation and state,
+then replace the document once or remove its key. Never let an obsolete tab
+recreate a removed list. Use fresh list IDs on explicit creation. Signal
+changes without task data through BroadcastChannel and storage events.
+Recheck on restoration. If coordination or storage fails, fail closed on import,
+warn about unsaved changes and never silently discard a draft.
 
 Explain that anyone using the same browser profile can open the local list.
 It survives ordinary restarts but has no cross-device backup. Clearing site
@@ -85,10 +94,12 @@ local mode on logout or connection failure.
 
 ### Import protocol
 
-1. After explicit confirmation for a verified account, atomically freeze a
-   snapshot of the selected local records and mark the import pending across
-   tabs. Bind the pending operation to the destination and a stable batch key.
-   Prevent changes to pending records or redirects to a different account.
+1. Confirm the destination and import the whole guest list. Under the lock
+   change the sole guest document to pending, with a stable batch key and
+   opaque destination binding. Freeze all local writes to this list. Release
+   the lock before network I/O. A pending list cannot be displayed in guest
+   mode, reimported by another account or restored from a stale tab.
+
 2. Send the snapshot to POST /api/tasks/import. Check session, CSRF, intended
    destination, size limits and every field. Preserve title, priority and
    completion. Allow identical titles. Use server creation timestamps.
@@ -97,10 +108,19 @@ local mode on logout or connection failure.
    with request fingerprints. A matching retry returns the prior mapping.
    Reject conflicting key reuse. Retain receipts independently of task deletion
    so a delayed retry cannot resurrect a deleted task.
-4. Only after commit and acknowledgement remove the confirmed local records
-   in one local transaction. Leave later additions alone. After an uncertain
-   response, keep the snapshot and retry the same operation for that account.
-   On rejection preserve the originals. Refresh the account list from the server.
+4. After the server confirms the complete batch, reacquire the lock and
+   verify the matching pending generation. Remove the entire guest key,
+   including source IDs, batch key and import metadata. Clear drafts, editor
+   state and in-memory copies across tabs. Verify cleanup before declaring
+   success. Keep only server-side receipts. Never clear unrelated preferences.
+5. If the connection drops after commit, do not assume failure. Keep pending
+   items hidden and reconcile the batch receipt on the next authenticated
+   visit by the same account. A confirmed commit triggers cleanup even if
+   the original HTTP response was lost. A confirmed rollback allows recovery.
+   If cleanup fails, report that it is incomplete and retry. Never silently
+   restore the list on logout. The browser cannot guarantee immediate local
+   erasure when it crashes or storage is unavailable. Pending localStorage
+   remains accessible to someone inspecting the browser profile until removal.
 
 Example: importing a local Buy milk into an account with Buy milk yields two
 distinct database UUIDs. Replaying the same import still leaves two rows.
@@ -153,6 +173,14 @@ Support selective session revocation separately. Password changes and an
 explicit sign-out-everywhere action revoke all account sessions.
 Check session validity inside write transactions before authorizing changes.
 
+Before awaiting logout, unmount task views, counts, search results, open
+dialogs and drafts. Clear private state in every affected tab, including
+any in-memory copy of previously imported tasks. Never hydrate a local list
+on logout. Explicitly opening guest mode after a successful migration starts
+empty. Only an unimported list can be reopened deliberately. Prevent a
+late fetch, queued save, SSE message, reload or history navigation from
+restoring old tasks. Require a new valid session for all account API access.
+
 Immediately blank the initiating UI, discard drafts and in-memory task state,
 abort pending fetches and close EventSource. Broadcast a reset across local
 tabs. Ignore responses from older session generations. On other devices
@@ -165,6 +193,15 @@ session validation before showing it again, including back/forward cache
 restores. Set an explicit visibility lease, initially 60 seconds for SSE
 with 20-second heartbeats. If logout cannot reach the server, say so and
 retry revocation. Never report sign-out as complete while offline.
+
+## Zero-billing constraint
+
+Keep cloud charges at zero. Use Firebase Auth Emulator for development and
+CI, Spark only for live email/password authentication, and self-host Express,
+PostgreSQL and SSE on existing hardware. Do not link billing, enable Blaze,
+use SMS or provision paid infrastructure. If quotas are reached, surface the
+limitation and stop. No automatic paid fallback. The following deployment
+comparisons are informational only.
 
 ## Hosting decision
 
@@ -198,6 +235,16 @@ retry revocation. Never report sign-out as complete while offline.
    contexts for separate devices. Exercise missed events and listener restarts.
 5. Before deployment, measure change visibility and logout delay, inspect
    private response caching and document local storage limitations and recovery.
+
+### Required privacy regression
+
+Create a guest task in tab A and open the list in tab B. Import into an
+account that already has a same-title task. Verify two distinct server IDs,
+no guest key or draft in either tab and no extra row on retry. Log out in A.
+Verify A and B show no tasks, including after Back, reload and explicitly
+reopening local mode. A different authenticated browser stays signed in.
+Repeat with a lost acknowledgement and verify the pending list stays hidden
+until reconciliation. Declined imports must remain local and recoverable.
 
 ## References
 
