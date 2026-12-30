@@ -142,7 +142,7 @@ export function sessions(app: Express, pool: Pool): void {
     const id: string = res.locals.ownerId;
     await transaction(pool, async (client) => {
       await lockSession(client, id, digest(req));
-      if (req.path.endsWith('/all'))
+      if (/\/all\/?$/i.test(req.path))
         await client.query('DELETE FROM sessions WHERE owner_id=$1', [id]);
       else await client.query('DELETE FROM sessions WHERE digest=$1', [digest(req)]);
     });
