@@ -32,9 +32,7 @@ paths:
               required: [title, priority]
               properties:
                 title:
-                  type: string
-                  description: Trim ASCII spaces at both ends, then require 1–200 Unicode code points. Only Unicode letters, decimal digits and ASCII spaces are allowed.
-                  example: '  Buy milk  '
+                  $ref: '#/components/schemas/InputTitle'
                 priority:
                   $ref: '#/components/schemas/Priority'
       responses:
@@ -57,8 +55,8 @@ paths:
           type: string
           format: uuid
     patch:
-      summary: Set completion to the requested state, including repeat requests
-      operationId: setCompletion
+      summary: Update one or more task fields and preserve omitted fields
+      operationId: updateTask
       requestBody:
         required: true
         content:
@@ -66,8 +64,12 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [completed]
+              minProperties: 1
               properties:
+                title:
+                  $ref: '#/components/schemas/InputTitle'
+                priority:
+                  $ref: '#/components/schemas/Priority'
                 completed:
                   type: boolean
                   example: true
@@ -104,6 +106,10 @@ paths:
           $ref: '#/components/responses/Failure'
 components:
   schemas:
+    InputTitle:
+      type: string
+      description: Trim ASCII spaces at both ends, then require 1–200 Unicode code points. Only Unicode letters, decimal digits and ASCII spaces are allowed.
+      example: '  Buy milk  '
     Priority:
       type: string
       enum: [low, medium, high]

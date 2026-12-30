@@ -23,6 +23,41 @@ function validBody(body: unknown, fields: string[]): body is Record<string, unkn
   );
 }
 
+type TaskInput = { title?: string; priority?: 'low' | 'medium' | 'high'; completed?: boolean };
+
+function parseTask(body: unknown, mode: 'create' | 'edit', res: Response): TaskInput | void {
+  const fields = mode === 'create' ? ['title', 'priority'] : ['title', 'priority', 'completed'];
+  if (!validBody(body, fields) || Object.keys(body).length === 0) {
+    return invalid(res, 'Expected a nonempty object with allowed task fields.');
+  }
+  const values: TaskInput = {};
+  if (mode === 'create' || 'title' in body) {
+    // Validate before trimming so tabs and nonbreaking spaces are rejected even at the edges.
+    if (typeof body.title !== 'string' || !/^[\p{L}\p{Nd} ]+$/u.test(body.title)) {
+      return invalid(res, 'Use only letters, digits and spaces.', 'title');
+    }
+    const title = body.title.trim();
+    if (!title || [...title].length > 200) {
+      return invalid(res, 'Enter a title of 1 to 200 characters.', 'title');
+    }
+    values.title = title;
+  }
+  if (mode === 'create' || 'priority' in body) {
+    const { priority } = body;
+    if (priority !== 'low' && priority !== 'medium' && priority !== 'high') {
+      return invalid(res, 'Choose low, medium or high priority.', 'priority');
+    }
+    values.priority = priority;
+  }
+  if ('completed' in body) {
+    if (typeof body.completed !== 'boolean') {
+      return invalid(res, 'Expected a boolean completed field.', 'completed');
+    }
+    values.completed = body.completed;
+  }
+  return values;
+}
+
 const handleError: ErrorRequestHandler = (error: unknown, _req, res, next) => {
   if (res.headersSent) return next(error);
   if (
@@ -59,36 +94,23 @@ export function createApp(pool: Pool): Express {
   });
 
   app.post('/api/tasks', async (req, res) => {
-    const body: unknown = req.body;
-    if (!validBody(body, ['title', 'priority']))
-      return invalid(res, 'Expected title and priority.');
-    // Validate before trimming so tabs and nonbreaking spaces are rejected even at the edges.
-    if (typeof body.title !== 'string' || !/^[\p{L}\p{Nd} ]+$/u.test(body.title)) {
-      return invalid(res, 'Use only letters, digits and spaces.', 'title');
-    }
-    const title = body.title.trim();
-    if (!title || [...title].length > 200) {
-      return invalid(res, 'Enter a title of 1 to 200 characters.', 'title');
-    }
-    const { priority } = body;
-    if (priority !== 'low' && priority !== 'medium' && priority !== 'high') {
-      return invalid(res, 'Choose low, medium or high priority.', 'priority');
-    }
+    const values = parseTask(req.body, 'create', res);
+    if (!values) return;
     const result = await pool.query(
       'INSERT INTO tasks (title, priority) VALUES ($1, $2) RETURNING ' + columns,
-      [title, priority],
+      [values.title, values.priority],
     );
     res.status(201).json(result.rows[0]);
   });
 
   app.patch('/api/tasks/:id', async (req, res) => {
-    const body: unknown = req.body;
-    if (!validBody(body, ['completed']) || typeof body.completed !== 'boolean') {
-      return invalid(res, 'Expected a boolean completed field.', 'completed');
-    }
+    const values = parseTask(req.body, 'edit', res);
+    if (!values) return;
     const result = await pool.query(
-      'UPDATE tasks SET completed = $1 WHERE id = $2 RETURNING ' + columns,
-      [body.completed, req.params.id],
+      'UPDATE tasks SET title = COALESCE($1, title), priority = COALESCE($2, priority), ' +
+        'completed = COALESCE($3, completed) WHERE id = $4 RETURNING ' +
+        columns,
+      [values.title, values.priority, values.completed, req.params.id],
     );
     if (!result.rowCount) return missing(res);
     res.json(result.rows[0]);
