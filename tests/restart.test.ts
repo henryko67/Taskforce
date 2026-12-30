@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import request from 'supertest';
+import { account, client, login } from './auth.js';
 import { expect, test } from 'vitest';
 import { launch } from '../runtime.js';
 
@@ -9,13 +9,16 @@ test('a saved edit survives stopping Express and PostgreSQL and reopening the sa
   const directory = await mkdtemp(join(tmpdir(), 'todo-restart-'));
   try {
     const first = await launch({ directory });
+    let user: Awaited<ReturnType<typeof account>>;
     let saved: unknown;
     try {
-      const created = await request(first.url)
+      user = await account();
+      const session = await login(first.url, user);
+      const created = await client(session)
         .post('/api/tasks')
         .send({ title: 'Archive invoices', priority: 'medium' })
         .expect(201);
-      const updated = await request(first.url)
+      const updated = await client(session)
         .patch('/api/tasks/' + created.body.id)
         .send({ completed: true, priority: 'high' })
         .expect(200);
@@ -27,7 +30,9 @@ test('a saved edit survives stopping Express and PostgreSQL and reopening the sa
 
     const second = await launch({ directory });
     try {
-      const list = await request(second.url).get('/api/tasks').expect(200);
+      const list = await client(await login(second.url, user))
+        .get('/api/tasks')
+        .expect(200);
       expect(list.body).toStrictEqual([saved]);
     } finally {
       await second.close();
