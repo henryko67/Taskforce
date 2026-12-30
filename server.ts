@@ -1,7 +1,7 @@
 import { launch } from './runtime.js';
 
 const app = await launch({
-  directory: '.data',
+  directory: process.env.FIREBASE_AUTH_EMULATOR_HOST ? '.data/demo' : '.data',
   connectionString: process.env.DATABASE_URL,
   port: Number(process.env.PORT ?? 3100),
 });

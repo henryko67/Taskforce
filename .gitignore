@@ -3,3 +3,10 @@ dist/
 .data/
 .env
 coverage/
+.env.*
+!.env.example
+.firebase/
+firebase-debug*.log
+*.local.json
+*serviceAccount*.json
+*firebase-adminsdk*.json

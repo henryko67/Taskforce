@@ -1,3 +1,5 @@
+import helmet from 'helmet';
+import { configureIdentity, bindProject } from './identity.js';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
@@ -28,10 +30,15 @@ export async function launch({
   connectionString?: string;
   port?: number;
 }) {
+  const config = configureIdentity();
+  if (config.emulatorUrl && connectionString)
+    throw new Error('Use an isolated local database for the emulator.');
+  let app: ReturnType<typeof createApp> | undefined;
   let db: EmbeddedPostgres | undefined;
   let pool: pg.Pool | undefined;
   let server: import('node:http').Server | undefined;
   async function close() {
+    await app?.locals.closeEvents?.();
     if (server?.listening) await new Promise<void>((done) => server?.close(() => done()));
     try {
       await pool?.end();
@@ -70,10 +77,39 @@ export async function launch({
       pool = new pg.Pool(config);
     }
     pool.on('error', (err) => console.error('Idle database connection failed', err.message));
+    await bindProject(pool, config.firebase.projectId);
     await migrate(pool);
-    const app = createApp(pool);
+    app = createApp(pool);
+    const outer = express();
+    outer.disable('x-powered-by');
+    const connections = config.emulatorUrl
+      ? [config.emulatorUrl]
+      : [
+          'https://identitytoolkit.googleapis.com',
+          'https://securetoken.googleapis.com',
+          'https://www.googleapis.com',
+        ];
+    outer.use(
+      helmet({
+        strictTransportSecurity: false,
+        contentSecurityPolicy: {
+          directives: {
+            defaultSrc: ["'self'"],
+            scriptSrc: ["'self'"],
+            styleSrc: ["'self'", "'unsafe-inline'"],
+            connectSrc: ["'self'", ...connections],
+            imgSrc: ["'self'", 'data:'],
+            frameAncestors: ["'none'"],
+            objectSrc: ["'none'"],
+            upgradeInsecureRequests: null,
+          },
+        },
+      }),
+    );
+    outer.get('/api/config', (_req, res) => res.set('Cache-Control', 'no-store').json(config));
+    outer.use(app);
     app.use(express.static(resolve('frontend/dist')));
-    server = app.listen(port, host);
+    server = outer.listen(port, host);
     await once(server, 'listening');
     return { url: 'http://' + host + ':' + (server.address() as AddressInfo).port, pool, close };
   } catch (err) {

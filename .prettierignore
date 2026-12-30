@@ -2,3 +2,6 @@ package-lock.json
 .data
 dist
 frontend/dist
+
+.firebase
+firebase-debug*.log

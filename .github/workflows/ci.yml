@@ -11,10 +11,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: 24
           cache: npm
@@ -30,5 +30,7 @@ jobs:
         run: npm run typecheck
       - name: Build server and React app
         run: npm run build
-      - name: Run Vitest with PostgreSQL and Chromium
-        run: npx vitest run --reporter=verbose
+      - name: Validate OpenAPI
+        run: npm run openapi
+      - name: Run Vitest with Firebase Auth emulator, PostgreSQL and Chromium
+        run: npm run test:emulator
