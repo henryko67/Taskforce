@@ -4,16 +4,15 @@ Proposed design · 2026-12-31 · No runtime changes yet
 
 ## What the user sees
 
-A signed-out page shows no tasks. The user can sign in, register or explicitly
-start a fresh guest list. Guest mode is a separate, temporary identity. Signing
-out never falls back to an old guest list. A signed-in user sees one private
-list shared by their authenticated devices.
+A signed-out page shows no tasks. A user can explicitly open a local list,
+sign in or register. Signing out hides all tasks without opening the local
+list. Normal logout ends this browser session across its tabs and windows.
+Other browsers, profiles and devices remain signed in.
 
-On this browser, a guest who registers or signs in sees a prompt naming the
-destination account and the number of tasks to bring over. Confirming adds
-those tasks alongside any existing ones. This prompt protects people sharing
-a computer. Do not show either list to the other identity during the transition.
-Offer a way to cancel without losing the guest session.
+A signed-in user sees a private account list shared across their authenticated
+devices. If this browser has local tasks, offer an optional import showing the
+destination account and item count. Signing in or registering alone must
+never transmit local task data. Declining leaves the local list intact.
 
 ## Session choice
 
@@ -37,11 +36,11 @@ for Express. Serve the UI and API on one origin.
    and account change. Clear the temporary Firebase client sign-in after
    successful exchange. Use __session if deployed behind Firebase Hosting.
 3. Apply origin checks and session-bound CSRF protection to all mutations,
-   including login, logout and guest claims. Reject unexpected content types.
+   including login, logout and imports. Reject unexpected content types.
    Never put credentials in stream URLs. Return private responses with
    Cache-Control: private, no-store. Do not cache task data in a service worker.
 4. Resolve sessions on protected calls and stream open. Reject expired or
-   revoked sessions. Plan for a seven-day absolute lifetime and recheck
+   revoked sessions. With Remember Me, persist the cookie for up to seven days. Otherwise use a session cookie with a 12-hour server maximum. Browser session restoration can preserve session cookies. Recheck
    Firebase account status and revocation on a bounded schedule, including
    on active streams. Local session revocation is immediate at the server.
    A custom session will not inherit Firebase revocation automatically.
@@ -51,51 +50,75 @@ per-device invalidation and live stream closure. A Firebase signed session
 cookie is another viable choice but also needs server-side tracking for
 selective logout of a single device.
 
-## Ownership and guest migration
+## Local lists without accounts
 
-- owners contains a UUID primary key, kind (guest or account), unique
-  nullable firebase_uid, lifecycle status and a monotonically increasing
-  list revision. Only account owners have a Firebase UID.
-- sessions links each session digest to one owner and records creation,
-  expiration and revocation. A guest gets a limited session through
-  POST /api/guest. A lost or expired guest cookie cannot identify the guest
-  on another device. Explain this before use and decide guest retention
-  before shipping. Apply quotas to guest creation and writes.
-- tasks keeps its global UUID primary key and gains an owner_id foreign key
-  and an index on (owner_id, created_at DESC, id DESC). Only PostgreSQL
-  generates task IDs. Reject client-supplied IDs and ownership fields.
-  Derive the owner from the session on every operation, including GET,
-  PATCH and DELETE. Return 401 when signed out and 404 for a foreign task.
-- The original shared rows have no proof of ownership. Quarantine them
-  during migration, preserve a backup and assign them only after explicit
-  ownership confirmation. Never let the first registrant claim them.
+There is no guest account, anonymous Firebase login, guest session, server
+table for guests or automatic 30-day purge. While in local mode, keep task
+operations in the browser. Do not start an account event stream or send task
+data, counts or identifiers to APIs, logs, telemetry or crash reports.
 
-### Transfer without copying
+Use a common task interface with separate local and account implementations.
+Prefer [IndexedDB](https://developer.mozilla.org/en-US/docs/Web/API/IndexedDB_API)
+for local records because its transactions coordinate edits and import state
+across tabs. Keep the theme in localStorage. Leave sessionStorage unused.
+After a local transaction commits, signal other tabs with BroadcastChannel
+and let them reread the local list. Refresh on tab restoration too.
 
-Example: a guest and an existing account each have a task called Buy milk.
-Both rows already have distinct IDs. After transfer the account has both
-rows with their original IDs, priorities, dates and completion states.
+Explain that anyone using the same browser profile can open the local list.
+It survives ordinary restarts but has no cross-device backup. Clearing site
+data, eviction or ending private browsing may lose it. If durable storage is
+unavailable, clearly offer memory-only mode. Never silently upload as fallback.
+Keep account tasks exclusively in memory on the client. Do not copy them into
+local mode on logout or connection failure.
 
-Verify the destination account and current guest session together. Bind
-confirmation to both identities. Use one checked-out PostgreSQL client for
-the entire transaction. Lock the owner rows in stable order, recheck that
-the guest has not been claimed and serialize all guest writes against that
-same lock. Then run the following operation with server-resolved parameters.
+## Ownership and explicit import
 
-```sql
-UPDATE tasks SET owner_id = $1 WHERE owner_id = $2;
-```
+- Only registered accounts have server owners. Give each a UUID, unique
+  verified Firebase UID and list revision. Each session belongs to one owner.
+- Keep the global task UUID primary key. Add an owner_id foreign key and an
+  index on (owner_id, created_at DESC, id DESC). Derive ownership from the
+  session on every operation. Return 401 when signed out and 404 for foreign
+  tasks. Quarantine legacy shared rows pending explicit ownership confirmation.
+- Give each local task a stable browser-generated source key. This is import
+  metadata only. PostgreSQL generates every canonical task UUID and enforces
+  uniqueness. Never accept client-supplied database IDs or owner IDs.
 
-Record the consumed guest identity and destination, revoke guest sessions,
-increment the destination revision, create the account session and notify
-both owners in the same transaction. Commit before setting the new cookie.
-Roll back on failure. Never insert a copy or deduplicate by title.
+### Import protocol
 
-Concurrent claims can succeed for only one destination. A retried claim
-must never transfer from an already claimed owner. If the response is lost,
-a fresh login to the successful destination recovers the merged list. An
-old guest cookie alone grants no access. A racing guest write either commits
-before transfer and moves with it, or fails after the lock is released.
+1. After explicit confirmation for a verified account, atomically freeze a
+   snapshot of the selected local records and mark the import pending across
+   tabs. Bind the pending operation to the destination and a stable batch key.
+   Prevent changes to pending records or redirects to a different account.
+2. Send the snapshot to POST /api/tasks/import. Check session, CSRF, intended
+   destination, size limits and every field. Preserve title, priority and
+   completion. Allow identical titles. Use server creation timestamps.
+3. In one PostgreSQL transaction write tasks, revision and durable receipts.
+   Enforce unique (owner_id, source_key) and (owner_id, batch_key) receipts
+   with request fingerprints. A matching retry returns the prior mapping.
+   Reject conflicting key reuse. Retain receipts independently of task deletion
+   so a delayed retry cannot resurrect a deleted task.
+4. Only after commit and acknowledgement remove the confirmed local records
+   in one local transaction. Leave later additions alone. After an uncertain
+   response, keep the snapshot and retry the same operation for that account.
+   On rejection preserve the originals. Refresh the account list from the server.
+
+Example: importing a local Buy milk into an account with Buy milk yields two
+distinct database UUIDs. Replaying the same import still leaves two rows.
+
+## Server-first account writes
+
+React may show a pending indicator and keep a draft. Do not optimistically
+insert, edit, toggle or remove a saved row. Send the mutation first. On
+success reconcile by canonical UUID and revision, or fetch the latest list.
+A committed SSE refresh can arrive before the HTTP response. Never append
+a second copy or overwrite a newer snapshot with an older response.
+
+Waiting for the server alone cannot prevent duplicate POSTs after a lost
+response. Disable repeat submission while pending and reuse a request key
+on retry. Persist the account-scoped key, payload fingerprint and result
+atomically with creation. Different intentional submissions get different
+keys even when the titles match. On ambiguous failures reconcile before
+offering another submission. Never retry across a session change.
 
 ## Live updates across devices
 
@@ -123,10 +146,12 @@ Firebase verifies identity. PostgreSQL remains authoritative for tasks.
 
 ### Logout and privacy
 
-Proposed default: sign out everywhere. Revoke all of the account's sessions
-on the server and notify all processes to close associated streams. Provide
-a separate device-only option if desired. Check session validity on writes
-inside the transaction so revoked credentials cannot authorize later changes.
+DELETE /api/session revokes only the current session and expires its cookie.
+Close streams by session ID, not owner ID. Do not revoke Firebase refresh
+tokens account-wide on normal logout. Task changes still fan out by owner.
+Support selective session revocation separately. Password changes and an
+explicit sign-out-everywhere action revoke all account sessions.
+Check session validity inside write transactions before authorizing changes.
 
 Immediately blank the initiating UI, discard drafts and in-memory task state,
 abort pending fetches and close EventSource. Broadcast a reset across local
@@ -139,7 +164,7 @@ content on disconnect, page hide or expired heartbeat lease and require fresh
 session validation before showing it again, including back/forward cache
 restores. Set an explicit visibility lease, initially 60 seconds for SSE
 with 20-second heartbeats. If logout cannot reach the server, say so and
-retry revocation. Never report global sign-out as complete while offline.
+retry revocation. Never report sign-out as complete while offline.
 
 ## Hosting decision
 
@@ -161,18 +186,18 @@ retry revocation. Never report global sign-out as complete while offline.
 
 ## Delivery and verification
 
-1. Conductor and backend define the session, guest claim, event and error
+1. Conductor and backend define the session, local import, event and error
    contracts. Add ordered migrations and test upgrades from the shared schema.
 2. Backend enforces ownership and transactional transfer. Frontend implements
-   sign-in, guest confirmation and session resets. Use the Firebase emulator.
+   sign-in, import confirmation and session resets. Use the Firebase emulator.
 3. Add streaming and reconnect reconciliation. Select a deployment transport
    after measuring expected active minutes, concurrent clients and costs.
 4. Verify Alice and Bob cannot access each other's tasks or events. Cover
-   concurrent claims, duplicate titles, lost responses, stale requests,
-   expired cookies and logout across tabs. Use two independent browser
+   concurrent imports, duplicate titles, lost responses, stale requests,
+   expired cookies and logout across tabs while a second device stays signed in, local-only guest writes with zero task traffic, server-first UI and lost acknowledgements. Use two independent browser
    contexts for separate devices. Exercise missed events and listener restarts.
 5. Before deployment, measure change visibility and logout delay, inspect
-   private response caching and document guest expiration and recovery.
+   private response caching and document local storage limitations and recovery.
 
 ## References
 
