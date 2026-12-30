@@ -20,7 +20,7 @@ team, stop at that milestone. Keep the user informed of decisions and evidence.
 
 ## Delivery order
 
-1. Agree on database engine and task semantics. Have backend draft
+1. Review the proposed task semantics. Have backend draft
    backend/openapi.yaml covering list, create, complete and delete, with example
    responses and errors. Review the contract with frontend and tests.
 2. Make the agreed contract available in each checkout before parallel work.
@@ -28,3 +28,11 @@ team, stop at that milestone. Keep the user informed of decisions and evidence.
    to those four operations.
 3. Verify the React flows against the real Express API and an isolated SQL
    database. Check persistence across restarts and live documentation.
+
+## Required reading
+
+Read the [coding standards](docs/coding-standards.md) before changing files.
+Follow the [architecture](docs/architecture.md) and [decision log](docs/decisions.md).
+Use PostgreSQL and strict TypeScript. Treat [task behavior](docs/task-behavior.md)
+as a draft until contract review. Record important choices and their tradeoffs.
+The conductor must run the full pre-push gate on the exact outgoing commit.
