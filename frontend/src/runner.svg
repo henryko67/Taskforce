@@ -1,4 +1,11 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 292 160" fill="none" stroke="#191c21" stroke-width="3.2" stroke-linejoin="round" stroke-linecap="round">
+ <style>
+  @media (prefers-color-scheme: dark) {
+   svg > g[stroke-width="2.4"] { stroke: #dde2d8; }
+   svg > path[stroke-width="10"] { stroke: #dde2d8; }
+   #dots circle { fill: #aeb8ac; }
+  }
+ </style>
  <defs>
   <pattern id="dots" width="4" height="4" patternUnits="userSpaceOnUse">
    <circle cx="1" cy="1" r=".85" stroke="none" fill="#191c21"/>
