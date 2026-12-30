@@ -23,7 +23,11 @@ export function createApp(pool: Pool): Express {
     '/api',
     (req, res, next) => {
       res.set('Cache-Control', 'private, no-store');
-      if (['POST', 'PATCH'].includes(req.method) && !req.is('application/json'))
+      if (
+        ['POST', 'PATCH'].includes(req.method) &&
+        (req.get('transfer-encoding') || Number(req.get('content-length')) > 0) &&
+        !req.is('application/json')
+      )
         throw new HttpError(415, 'UNSUPPORTED_MEDIA_TYPE', 'Send application/json.');
       next();
     },

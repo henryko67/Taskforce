@@ -60,7 +60,7 @@ export async function lockSession(client: PoolClient, id: string, key: string): 
   if (!result.rowCount) throw denied();
 }
 
-function guard(req: Request): void {
+export function guard(req: Request): void {
   const value = cookie(req);
   if (
     !value ||
