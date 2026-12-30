@@ -1,0 +1,199 @@
+import type { Express, Request } from 'express';
+import type { Pool, PoolClient } from 'pg';
+import { transaction } from './db.js';
+import { hash, HttpError, invalid, validBody } from './http.js';
+import { digest, lockSession } from './session.js';
+
+const columns = 'id, title, priority, completed, created_at AS "createdAt"';
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+type TaskInput = { title?: string; priority?: 'low' | 'medium' | 'high'; completed?: boolean };
+
+function parseTask(body: unknown, mode: 'create' | 'edit'): TaskInput {
+  const fields = mode === 'create' ? ['title', 'priority'] : ['title', 'priority', 'completed'];
+  if (!validBody(body, fields) || Object.keys(body).length === 0) {
+    return invalid('Expected a nonempty object with allowed task fields.');
+  }
+  const values: TaskInput = {};
+  if (mode === 'create' || 'title' in body) {
+    // Validate before trimming so tabs and nonbreaking spaces are rejected even at the edges.
+    if (typeof body.title !== 'string' || !/^[\p{L}\p{Nd} ]+$/u.test(body.title)) {
+      return invalid('Use only letters, digits and spaces.', 'title');
+    }
+    const title = body.title.trim();
+    if (!title || [...title].length > 200) {
+      return invalid('Enter a title of 1 to 200 characters.', 'title');
+    }
+    values.title = title;
+  }
+  if (mode === 'create' || 'priority' in body) {
+    const { priority } = body;
+    if (priority !== 'low' && priority !== 'medium' && priority !== 'high') {
+      return invalid('Choose low, medium or high priority.', 'priority');
+    }
+    values.priority = priority;
+  }
+  if ('completed' in body) {
+    if (typeof body.completed !== 'boolean') {
+      return invalid('Expected a boolean completed field.', 'completed');
+    }
+    values.completed = body.completed;
+  }
+  return values;
+}
+
+function parseBatch(body: unknown) {
+  if (
+    !validBody(body, ['tasks']) ||
+    !Array.isArray(body.tasks) ||
+    body.tasks.length < 1 ||
+    body.tasks.length > 500
+  )
+    invalid('Import between 1 and 500 tasks.');
+  const keys = new Set<string>();
+  return body.tasks.map((entry: unknown) => {
+    if (
+      !validBody(entry, ['sourceKey', 'title', 'priority', 'completed']) ||
+      typeof entry.sourceKey !== 'string' ||
+      !uuid.test(entry.sourceKey) ||
+      typeof entry.completed !== 'boolean'
+    )
+      invalid('Expected a source key and complete task.');
+    const sourceKey = entry.sourceKey.toLowerCase();
+    if (keys.has(sourceKey)) invalid('Duplicate source key.');
+    keys.add(sourceKey);
+    const values = parseTask({ title: entry.title, priority: entry.priority }, 'create');
+    return { sourceKey, ...values, completed: entry.completed };
+  });
+}
+
+function conflict(): never {
+  throw new HttpError(409, 'CONFLICT', 'This key was already used with different data.');
+}
+
+async function changed(client: PoolClient, id: string) {
+  await client.query(
+    `UPDATE owners SET revision=revision+1 WHERE id=$1
+    RETURNING pg_notify('todo_changed',id::text || ':' || revision::text)`,
+    [id],
+  );
+}
+
+async function importTasks(client: PoolClient, id: string, batch: ReturnType<typeof parseBatch>) {
+  let imported = 0;
+  for (const task of batch) {
+    const fingerprint = hash(JSON.stringify(task));
+    const {
+      rows: [existing],
+    } = await client.query('SELECT fingerprint FROM sources WHERE owner_id=$1 AND source_key=$2', [
+      id,
+      task.sourceKey,
+    ]);
+    if (existing) {
+      if (existing.fingerprint !== fingerprint) conflict();
+      continue;
+    }
+    await client.query(
+      `WITH saved AS (INSERT INTO tasks(owner_id,title,priority,completed)
+       VALUES ($1,$2,$3,$4) RETURNING id,owner_id)
+       INSERT INTO sources(owner_id,source_key,fingerprint,task_id)
+       SELECT owner_id,$5,$6,id FROM saved`,
+      [id, task.title, task.priority, task.completed, task.sourceKey, fingerprint],
+    );
+    imported++;
+  }
+  if (imported) await changed(client, id);
+  return { imported };
+}
+
+async function create(client: PoolClient, id: string, values: TaskInput) {
+  const result = await client.query(
+    'INSERT INTO tasks(owner_id,title,priority) VALUES ($1,$2,$3) RETURNING ' + columns,
+    [id, values.title, values.priority],
+  );
+  await changed(client, id);
+  return result.rows[0];
+}
+
+async function save(pool: Pool, req: Request, id: string, batch: boolean) {
+  const key = req.get('Idempotency-Key');
+  if (!key || !uuid.test(key)) invalid('Expected a UUID Idempotency-Key.');
+  const input = batch ? parseBatch(req.body) : parseTask(req.body, 'create');
+  const fingerprint = hash(JSON.stringify(input));
+  return transaction(pool, async (client) => {
+    await lockSession(client, id, digest(req));
+    const {
+      rows: [receipt],
+    } = await client.query(
+      'SELECT fingerprint,result FROM receipts WHERE owner_id=$1 AND request_key=$2',
+      [id, key],
+    );
+    if (receipt) {
+      if (receipt.fingerprint !== fingerprint) conflict();
+      return receipt.result;
+    }
+    const result = Array.isArray(input)
+      ? await importTasks(client, id, input)
+      : await create(client, id, input);
+    await client.query(
+      'INSERT INTO receipts(owner_id,request_key,fingerprint,result) VALUES ($1,$2,$3,$4)',
+      [id, key, fingerprint, result],
+    );
+    return result;
+  });
+}
+
+export function tasks(app: Express, pool: Pool) {
+  app.get('/api/tasks', async (req, res) => {
+    const snapshot = await transaction(pool, async (client) => {
+      await client.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
+      const {
+        rows: [owner],
+      } = await client.query(
+        `SELECT revision FROM owners JOIN sessions ON owners.id=sessions.owner_id
+         WHERE owners.id=$1 AND digest=$2 AND expires_at>now()`,
+        [res.locals.ownerId, digest(req)],
+      );
+      if (!owner) throw new HttpError(401, 'UNAUTHORIZED', 'Sign in again.');
+      const result = await client.query(
+        'SELECT ' + columns + ' FROM tasks WHERE owner_id=$1 ORDER BY created_at DESC,id DESC',
+        [res.locals.ownerId],
+      );
+      return { revision: owner.revision, rows: result.rows };
+    });
+    res.set('X-Revision', snapshot.revision).json(snapshot.rows);
+  });
+
+  app.post('/api/tasks', async (req, res) => {
+    const task = await save(pool, req, res.locals.ownerId, false);
+    res.status(201).json(task);
+  });
+  app.post('/api/tasks/import', async (req, res) => {
+    res.json(await save(pool, req, res.locals.ownerId, true));
+  });
+  app.param('id', (_req, _res, next, id: string) => {
+    if (!uuid.test(id)) invalid('Invalid task ID.', 'id');
+    next();
+  });
+  app.route('/api/tasks/:id').patch(update).delete(update);
+
+  async function update(req: Request, res: import('express').Response) {
+    const id: string = res.locals.ownerId;
+    const values = req.method === 'PATCH' ? parseTask(req.body, 'edit') : null;
+    const task = await transaction(pool, async (client) => {
+      await lockSession(client, id, digest(req));
+      const result = values
+        ? await client.query(
+            `UPDATE tasks SET title=COALESCE($3,title),priority=COALESCE($4,priority),
+          completed=COALESCE($5,completed) WHERE owner_id=$1 AND id=$2 RETURNING ` + columns,
+            [id, req.params.id, values.title, values.priority, values.completed],
+          )
+        : await client.query('DELETE FROM tasks WHERE owner_id=$1 AND id=$2', [id, req.params.id]);
+      if (!result.rowCount) throw new HttpError(404, 'NOT_FOUND', 'Task not found.');
+      await changed(client, id);
+      return result.rows[0];
+    });
+    if (values) res.json(task);
+    else res.status(204).end();
+  }
+}
