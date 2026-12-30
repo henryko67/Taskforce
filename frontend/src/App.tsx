@@ -1,10 +1,12 @@
-import { useState, useEffect, type SubmitEvent } from 'react';
+import { useState, useEffect, useRef, type SubmitEvent } from 'react';
 import {
   ArrowDownWideNarrow,
   CalendarDays,
   Check,
   CheckCheck,
   ChevronDown,
+  Ellipsis,
+  Pencil,
   Inbox,
   Plus,
   Trash2,
@@ -16,7 +18,7 @@ import {
   type Task,
   listTasks,
   createTask,
-  toggleTask,
+  patchTask,
   deleteTask,
 } from './api.js';
 import runner from './runner.svg';
@@ -27,9 +29,11 @@ const date = new Intl.DateTimeFormat('en-US', { weekday: 'long', month: 'long', 
 function Priority({
   value,
   change,
+  edit = false,
   disabled,
 }: {
   value: Level;
+  edit?: boolean;
   change?: (level: Level) => void;
   disabled?: boolean;
 }) {
@@ -45,7 +49,7 @@ function Priority({
         <>
           <ChevronDown size={14} />
           <select
-            aria-label="Priority"
+            aria-label={edit ? 'Edit priority' : 'Priority'}
             disabled={disabled}
             value={value}
             onChange={(e) => {
@@ -66,6 +70,144 @@ function Priority({
 
 function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : 'Could not update tasks. Please try again.';
+}
+
+function validateTitle(value: string): { title: string } | { error: string } {
+  const title = value.replace(/^ +| +$/g, '');
+  if (!title || Array.from(title).length > 200)
+    return { error: 'Enter a task title between 1 and 200 characters.' };
+  if (/[^\p{L}\p{Nd} ]/u.test(title)) return { error: 'Use only letters, digits and spaces.' };
+  return { title };
+}
+
+function Actions({
+  task,
+  busy,
+  remove,
+  onSaved,
+}: {
+  task: Task;
+  busy: boolean;
+  remove: () => void;
+  onSaved: (saved: Task) => void;
+}) {
+  const trigger = useRef<HTMLButtonElement>(null);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [open, setOpen] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [title, setTitle] = useState(task.title);
+  const [priority, setPriority] = useState(task.priority);
+  const [error, setError] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  function dismiss() {
+    setOpen(false);
+    trigger.current?.focus();
+  }
+
+  function edit() {
+    dismiss();
+    setTitle(task.title);
+    setPriority(task.priority);
+    setError('');
+    setEditing(true);
+  }
+
+  useEffect(() => {
+    if (editing) dialog.current?.showModal();
+  }, [editing]);
+
+  async function save(event: SubmitEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (saving) return;
+    const result = validateTitle(title);
+    if ('error' in result) {
+      setError(result.error);
+      return;
+    }
+    setSaving(true);
+    setError('');
+    try {
+      const saved = await patchTask(task.id, { title: result.title, priority });
+      dialog.current?.close();
+      onSaved(saved);
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <>
+      <div
+        className="actions"
+        onBlur={(event) => {
+          if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false);
+        }}
+        onKeyDown={(event) => {
+          if (event.key === 'Escape') dismiss();
+        }}
+      >
+        <button
+          ref={trigger}
+          aria-label={'Actions for ' + task.title}
+          aria-expanded={open}
+          disabled={busy}
+          onClick={() => setOpen(!open)}
+        >
+          <Ellipsis size={21} />
+        </button>
+        {open && (
+          <div className="popup">
+            <button onClick={edit}>
+              <Pencil size={16} /> Edit
+            </button>
+            <button
+              className="delete"
+              onClick={() => {
+                dismiss();
+                remove();
+              }}
+            >
+              <Trash2 size={16} /> Delete
+            </button>
+          </div>
+        )}
+      </div>
+      {editing && (
+        <dialog
+          onClose={() => setEditing(false)}
+          aria-label="Edit task"
+          ref={dialog}
+          onCancel={(event) => {
+            if (saving) event.preventDefault();
+          }}
+        >
+          <h2>Edit task</h2>
+          <form className="edit" onSubmit={save}>
+            <input
+              aria-label="Edit title"
+              disabled={saving}
+              value={title}
+              onChange={(event) => {
+                setTitle(event.target.value);
+                setError('');
+              }}
+            />
+            <Priority edit value={priority} change={setPriority} disabled={saving} />
+            <button type="button" disabled={saving} onClick={() => dialog.current?.close()}>
+              Cancel
+            </button>
+            <button className="primary" disabled={saving}>
+              Save
+            </button>
+          </form>
+          {error && <div role="alert">{error}</div>}
+        </dialog>
+      )}
+    </>
+  );
 }
 
 export function App() {
@@ -103,17 +245,13 @@ export function App() {
   function add(event: SubmitEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!tasks || busy) return;
-    const trimmed = title.replace(/^ +| +$/g, '');
-    if (!trimmed || Array.from(trimmed).length > 200) {
-      setValidation('Enter a task title between 1 and 200 characters.');
-      return;
-    }
-    if (/[^\p{L}\p{Nd} ]/u.test(trimmed)) {
-      setValidation('Use only letters, digits and spaces.');
+    const result = validateTitle(title);
+    if ('error' in result) {
+      setValidation(result.error);
       return;
     }
     void run(async () => {
-      const saved = await createTask(trimmed, priority);
+      const saved = await createTask(result.title, priority);
       setTasks([saved, ...tasks]);
       setFilter('All');
       setTitle('');
@@ -128,7 +266,7 @@ export function App() {
         await deleteTask(task.id);
         setTasks(tasks.filter((item) => item.id !== task.id));
       } else {
-        const saved = await toggleTask(task);
+        const saved = await patchTask(task.id, { completed: !task.completed });
         setTasks(tasks.map((item) => (item.id === saved.id ? saved : item)));
       }
     });
@@ -263,14 +401,15 @@ export function App() {
                 </label>
                 <Priority value={task.priority} />
 
-                <button
-                  className="delete"
-                  disabled={busy}
-                  aria-label={'Delete ' + task.title}
-                  onClick={() => update(task, true)}
-                >
-                  <Trash2 size={18} />
-                </button>
+                <Actions
+                  task={task}
+                  busy={busy}
+                  remove={() => update(task, true)}
+                  onSaved={(saved) => {
+                    setTasks(tasks.map((item) => (item.id === saved.id ? saved : item)));
+                    setError('');
+                  }}
+                />
               </li>
             ))}
           </ul>
