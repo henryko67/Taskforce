@@ -55,12 +55,24 @@ npm test
 npm run check
 ```
 
-Vitest uses a temporary PostgreSQL cluster independent of your normal data.
-Chromium submits the React form and the test checks the outgoing POST and
-resulting SQL row. Supertest checks valid and invalid POST bodies, partial edits,
-rejected edits and repeated deletion when two tasks share a title. The tests
-compare API responses with stored rows to catch unintended writes.
-The full check also runs formatting, lint, type checks and production builds.
+Each Vitest file starts a disposable PostgreSQL cluster independent of your
+normal data. The suites cover the following behaviors.
+
+- [Creation and writes](tests/create.test.ts) checks browser submission against
+  the saved SQL row, input validation, atomic edits and deletion by ID.
+- [API cases](tests/api.test.ts) covers empty lists, ordering, failed requests,
+  completion, reopening and concurrent edits to separate fields.
+- [Browser cases](tests/frontend.test.ts) covers retry after a failed save,
+  theme persistence and task filters.
+- [Restart](tests/restart.test.ts) stops both Express and PostgreSQL and
+  verifies the edited task after reopening the same data directory.
+
+[GitHub Actions](.github/workflows/ci.yml) runs on pushes and pull requests.
+It installs locked dependencies and Chromium, checks formatting, lint and
+types, then builds and runs Vitest against the compiled frontend. To reproduce
+the full check locally, run `npm run check` after installing dependencies and
+Chromium. On a fresh Linux runner use
+`npx playwright install --with-deps chromium --only-shell`.
 
 ## Team workflow
 

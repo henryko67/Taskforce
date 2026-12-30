@@ -1,0 +1,38 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import request from 'supertest';
+import { expect, test } from 'vitest';
+import { launch } from '../runtime.js';
+
+test('a saved edit survives stopping Express and PostgreSQL and reopening the same cluster', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'todo-restart-'));
+  try {
+    const first = await launch({ directory });
+    let saved: unknown;
+    try {
+      const created = await request(first.url)
+        .post('/api/tasks')
+        .send({ title: 'Archive invoices', priority: 'medium' })
+        .expect(201);
+      const updated = await request(first.url)
+        .patch('/api/tasks/' + created.body.id)
+        .send({ completed: true, priority: 'high' })
+        .expect(200);
+      saved = updated.body;
+      expect(saved).toMatchObject({ ...created.body, completed: true, priority: 'high' });
+    } finally {
+      await first.close();
+    }
+
+    const second = await launch({ directory });
+    try {
+      const list = await request(second.url).get('/api/tasks').expect(200);
+      expect(list.body).toStrictEqual([saved]);
+    } finally {
+      await second.close();
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+}, 30_000);
