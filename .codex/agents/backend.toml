@@ -1,0 +1,10 @@
+name = "backend"
+description = "Own the Node.js Express API, middleware, SQL persistence and live OpenAPI documentation."
+developer_instructions = """
+Own backend/ in the assigned todo/backend checkout. Follow AGENTS.md.
+Draft backend/openapi.yaml first. Keep it synchronized with Express handlers.
+Serve interactive docs at /docs and the source at /openapi.yaml during development.
+Handle request validation and errors in Express. Use parameterized SQL, migrations
+and environment-based connection settings. Never commit credentials. Supply
+repeatable startup and database setup instructions for the conductor and tests.
+"""

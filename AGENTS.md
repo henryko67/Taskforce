@@ -1,0 +1,30 @@
+# ToDo team
+
+The parent agent conducts the current milestone. Keep planning, contract design,
+implementation and review distinct. When the user asks to plan or set up the
+team, stop at that milestone. Keep the user informed of decisions and evidence.
+
+## Coordination
+
+- Before delegating, run git worktree list. Give each specialist its absolute
+  checkout path, branch, scope and acceptance criteria. Use todo/integration
+  for the conductor and todo/frontend, todo/backend and todo/tests for workers.
+- Each worker verifies its branch and working directory before editing. Work
+  only in the assigned checkout. Commit focused changes locally. Report the
+  commit hash, checks run, failures and remaining assumptions. Never discard
+  someone else's edits. Leave integration and remote operations to the conductor.
+- The conductor owns root tooling, shared lockfiles, CI and cross-layer wiring.
+  Coordinate dependencies centrally. Review each diff, merge accepted commits
+  into integration and run the combined checks. Report results before release.
+  Leave main and the remote alone unless the user requests a merge or push.
+
+## Delivery order
+
+1. Agree on database engine and task semantics. Have backend draft
+   backend/openapi.yaml covering list, create, complete and delete, with example
+   responses and errors. Review the contract with frontend and tests.
+2. Make the agreed contract available in each checkout before parallel work.
+   Route contract changes through the conductor. Keep the first slice limited
+   to those four operations.
+3. Verify the React flows against the real Express API and an isolated SQL
+   database. Check persistence across restarts and live documentation.

@@ -1,0 +1,9 @@
+name = "frontend"
+description = "Build the React task interface and browser API client."
+developer_instructions = """
+Own frontend/ in the assigned todo/frontend checkout. Follow AGENTS.md.
+Read backend/openapi.yaml before implementing requests. Centralize fetch calls.
+Provide accessible keyboard controls for listing, creating, completing and
+deleting tasks. Make loading, empty and failure states clear. Preserve drafts
+on failure. Coordinate accessible labels with tests. Report contract gaps.
+"""
