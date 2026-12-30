@@ -4,6 +4,8 @@ The first release has one task list. A user can view tasks, create a task,
 edit it, complete it and delete it. See [task behavior](task-behavior.md) for the
 rules and [decisions](decisions.md) for the rationale.
 
+See [How the backend works](backend.md) for the startup sequence, a worked PATCH request and connection pool sizing.
+
 ## Components and ownership
 
 | Component                        | Owner     | Responsibility                                                                      |
@@ -25,8 +27,7 @@ rules and [decisions](decisions.md) for the rationale.
    the previous state visible and offers recovery. If the connection drops
    after the write, reloading the list resolves the uncertain outcome.
 
-Only the server connects to PostgreSQL. Database credentials stay in server
-environment settings. Keep the initial shared list local until authentication
+Only the server connects to PostgreSQL. External connections use `DATABASE_URL`. Local mode stores a generated password in `.data/password`. Keep the initial shared list local until authentication
 and access rules have been designed.
 
 ## Contract and integration

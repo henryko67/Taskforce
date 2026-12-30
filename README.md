@@ -4,6 +4,8 @@ A shared task list for exploring multi-agent development. Create a task with a
 priority, edit it, mark it complete or reopen it. Filter by status and use the
 row menu to edit or delete a task from any view.
 
+Read [How the backend works](docs/backend.md) for a guided tour of startup, request validation, SQL and connection pooling.
+
 ## Run locally
 
 Use Node.js 24 and npm as a regular user. From the integration checkout run

@@ -64,3 +64,22 @@ being changed so a completion click cannot overwrite a concurrent rename.
 Validate every supplied value before one parameterized update. This keeps
 mixed valid and invalid edits atomic. Concurrent edits to the same field
 remain last-write-wins.
+
+## ADR-007 · Share startup and inject the database pool · Accepted 2026-12-30
+
+The server and browser tests need the same Express handlers with separate
+storage. Opening a database at module import would tie both to one environment.
+[The runtime](../runtime.ts) owns startup and cleanup and passes a pool into
+[createApp](../backend/app.ts). This lets the [creation test](../tests/create.test.ts)
+verify the saved row in a disposable cluster. Local process management adds
+port and credential handling. Revisit it if all environments provision
+PostgreSQL independently. See the [backend walkthrough](backend.md).
+
+## ADR-008 · Bound database concurrency per app instance · Accepted 2026-12-30
+
+A single client serializes independent queries. Opening a fresh connection
+per request adds startup cost and leaves connection demand unbounded. Use
+one shared pool per launch and keep the driver default of ten as an initial
+limit. This can queue requests under load. Before changing it or adding
+replicas, compare queue wait, tail latency and database capacity using the
+[pool sizing procedure](backend.md#how-would-we-choose-a-different-maximum).
