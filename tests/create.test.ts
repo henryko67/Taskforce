@@ -109,3 +109,61 @@ test.each([
   });
   expect(await count()).toEqual(before);
 });
+
+async function createFixture(title: string) {
+  const priority = 'medium';
+  const response = await request(app.url).post('/api/tasks').send({ title, priority }).expect(201);
+  const body: unknown = response.body;
+  if (
+    !body ||
+    typeof body !== 'object' ||
+    !('id' in body) ||
+    typeof body.id !== 'string' ||
+    !('createdAt' in body) ||
+    typeof body.createdAt !== 'string'
+  ) {
+    throw new Error('Expected a saved task with ID and creation time');
+  }
+  return { id: body.id, title, priority, completed: false, createdAt: body.createdAt };
+}
+
+async function storedTasks(...ids: string[]) {
+  const { rows } = await app.pool.query(
+    'SELECT id, title, priority, completed, created_at AS "createdAt" FROM tasks WHERE id = ANY($1::uuid[])',
+    [ids],
+  );
+  return rows;
+}
+
+test('PATCH preserves omitted fields and rejects a mixed update atomically', async () => {
+  const task = await createFixture('Water plants');
+  const path = `/api/tasks/${task.id}`;
+  const completed = { ...task, completed: true };
+  await request(app.url).patch(path).send({ completed: true }).expect(200, completed);
+
+  const rejected = await request(app.url)
+    .patch(path)
+    .send({ title: 'Water trees', priority: 'urgent' })
+    .expect(400);
+  expect(rejected.body).toMatchObject({ code: 'INVALID_REQUEST' });
+  expect(await storedTasks(task.id)).toStrictEqual([
+    { ...completed, createdAt: new Date(task.createdAt) },
+  ]);
+});
+
+test('DELETE removes only the selected duplicate and returns 404 on retry', async () => {
+  const target = await createFixture('Buy fruit');
+  const other = await createFixture(target.title);
+  expect(other.id).not.toBe(target.id);
+  const path = `/api/tasks/${target.id}`;
+  await request(app.url).delete(path).expect(204);
+  const retry = await request(app.url).delete(path).expect(404);
+  expect(retry.body).toMatchObject({ code: 'NOT_FOUND' });
+
+  const list = await request(app.url).get('/api/tasks').expect(200);
+  expect(list.body).toContainEqual(other);
+  expect(list.body).not.toContainEqual(expect.objectContaining({ id: target.id }));
+  expect(await storedTasks(target.id, other.id)).toStrictEqual([
+    { ...other, createdAt: new Date(other.createdAt) },
+  ]);
+});
