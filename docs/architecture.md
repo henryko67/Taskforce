@@ -1,18 +1,18 @@
 # System design
 
 The first release has one task list. A user can view tasks, create a task,
-complete it and delete it. See [task behavior](task-behavior.md) for the
-proposed rules and [decisions](decisions.md) for the rationale.
+edit it, complete it and delete it. See [task behavior](task-behavior.md) for the
+rules and [decisions](decisions.md) for the rationale.
 
 ## Components and ownership
 
-| Component | Owner | Responsibility |
-| --- | --- | --- |
-| React and TypeScript | Frontend | Render the list, manage drafts and pending actions, call the API through one client |
-| Node.js, Express and TypeScript | Backend | Validate HTTP input, implement task rules, map errors and serve API docs |
-| PostgreSQL | Backend | Store tasks, enforce constraints and apply versioned migrations |
-| Vitest, Testing Library and Supertest | Tests | Check user interactions, API behavior and persistence against an isolated database |
-| Shared tooling and integration | Conductor | Coordinate dependencies, review contract changes and verify the assembled app |
+| Component                        | Owner     | Responsibility                                                                      |
+| -------------------------------- | --------- | ----------------------------------------------------------------------------------- |
+| React and TypeScript             | Frontend  | Render the list, manage drafts and pending actions, call the API through one client |
+| Node.js, Express and TypeScript  | Backend   | Validate HTTP input, implement task rules, map errors and serve API docs            |
+| PostgreSQL                       | Backend   | Store tasks, enforce constraints and apply versioned migrations                     |
+| Vitest, Playwright and Supertest | Tests     | Check user interactions, API behavior and persistence against an isolated database  |
+| Shared tooling and integration   | Conductor | Coordinate dependencies, review contract changes and verify the assembled app       |
 
 ## Completing a task
 
@@ -31,7 +31,7 @@ and access rules have been designed.
 
 ## Contract and integration
 
-The backend owns the planned source of truth at `backend/openapi.yaml`.
+The backend owns the source of truth at `backend/openapi.yaml`.
 Serve that document at `/openapi.yaml` and render it at `/docs`. Describe
 request and response schemas, examples, status codes and errors for each
 operation. The frontend and test agents review the contract before parallel

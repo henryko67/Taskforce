@@ -48,3 +48,19 @@ that implements it. Preserve earlier reasoning when a decision changes.
 - **Decision and rationale** — state the choice and why it meets the need.
 - **Consequences** — capture cost, risk, verification and when to revisit.
 - **References** — link related code, tests and any superseded entry.
+
+## ADR-005 · Verify creation in Chromium · Accepted 2026-12-30
+
+The owner wants evidence that submitting the form actually inserts a row.
+A mocked component test cannot observe this. Playwright runs the built client
+against Express, and Vitest compares the response with a direct database read.
+This costs a browser install and cluster startup. A disposable PostgreSQL
+cluster keeps the suite independent of developer data.
+
+## ADR-006 · Partial edits · Accepted 2026-12-30
+
+The owner added title and priority editing. PATCH accepts only the fields
+being changed so a completion click cannot overwrite a concurrent rename.
+Validate every supplied value before one parameterized update. This keeps
+mixed valid and invalid edits atomic. Concurrent edits to the same field
+remain last-write-wins.

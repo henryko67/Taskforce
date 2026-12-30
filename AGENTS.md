@@ -24,8 +24,7 @@ team, stop at that milestone. Keep the user informed of decisions and evidence.
    backend/openapi.yaml covering list, create, complete and delete, with example
    responses and errors. Review the contract with frontend and tests.
 2. Make the agreed contract available in each checkout before parallel work.
-   Route contract changes through the conductor. Keep the first slice limited
-   to those four operations.
+   Route contract changes through the conductor. Include priority and title edits in PATCH.
 3. Verify the React flows against the real Express API and an isolated SQL
    database. Check persistence across restarts and live documentation.
 
@@ -34,5 +33,5 @@ team, stop at that milestone. Keep the user informed of decisions and evidence.
 Read the [coding standards](docs/coding-standards.md) before changing files.
 Follow the [architecture](docs/architecture.md) and [decision log](docs/decisions.md).
 Use PostgreSQL and strict TypeScript. Treat [task behavior](docs/task-behavior.md)
-as a draft until contract review. Record important choices and their tradeoffs.
+as the agreed task rules. Record important choices and their tradeoffs.
 The conductor must run the full pre-push gate on the exact outgoing commit.

@@ -1,52 +1,71 @@
-# ToDo
+# ToDo · Taskforce
 
-A small task list built as an experiment in multi-agent software development.
-The first release will let you create a task, see it after a refresh, mark it
-complete and delete it. Keeping the feature set small makes it easier to study
-how agents divide work, agree on interfaces and catch integration problems.
+A shared task list for exploring multi-agent development. Create a task with a
+priority, edit it, mark it complete or reopen it. Filter by status and use the
+row menu to edit or delete a task from any view.
 
-**Status — design and contract review.** The repository contains the project
-design, working agreements and agent definitions. There is no application to
-run yet. The next milestone is to turn the [proposed task behavior](docs/task-behavior.md)
-into a reviewed OpenAPI contract.
+## Run locally
 
-## How a task will move through the system
+Use Node.js 24 and npm as a regular user. From the integration checkout run
 
-When you check off a task, the React client will send its ID and desired
-completion state to a Node.js API. Express will validate the request and
-update the matching PostgreSQL row. The client will display the saved result.
-If the request fails, the task will stay visible so you can recover.
+```sh
+npm ci
+npm run dev
+```
 
-Both the client and server will use strict TypeScript. The backend will
-publish the contract from `backend/openapi.yaml` at `/openapi.yaml` and serve
-interactive documentation at `/docs`.
+Open [Taskforce](http://127.0.0.1:3100) or [Swagger UI](http://127.0.0.1:3100/docs/).
+The development command compiles React once and starts Express. Restart after
+source changes. To run compiled server code, use `npm run build` then `npm start`.
 
-## How the team works
+The default configuration starts a PostgreSQL process on loopback and saves
+your tasks and a generated database password under ignored `.data/`. Keep this
+directory private. Set `DATABASE_URL` to use a dedicated PostgreSQL 13+ database
+with table creation privileges instead. Startup applies the schema automatically.
+Set `PORT` to change the HTTP port. There is no login. Anyone with API access
+can read and change the entire list, so keep this development app local.
 
-The project owner chooses the milestone. The conductor assigns each specialist
-a separate Git worktree, a scope and acceptance criteria. Each specialist
-returns a focused commit and the results of their checks.
+## API
 
-| Role | Branch | Responsibility |
-| --- | --- | --- |
-| [Conductor](AGENTS.md) | `todo/integration` | Coordinate shared tooling, review changes and verify the assembled application |
-| [Frontend](.codex/agents/frontend.toml) | `todo/frontend` | Build the React interface and browser API client |
-| [Backend](.codex/agents/backend.toml) | `todo/backend` | Own Express middleware, the REST API, PostgreSQL migrations and OpenAPI |
-| [Tests](.codex/agents/tests.toml) | `todo/tests` | Verify user flows and API behavior with Vitest, Testing Library and Supertest |
+Send JSON for writes. Both title and priority are required when creating a task.
 
-The backend drafts the contract first. The frontend and test agents review
-examples and error cases before implementation begins in parallel. The
-conductor integrates the resulting commits and checks the full flow against
-an isolated PostgreSQL database. Changes reach `main` only after approval.
+```sh
+curl -i http://127.0.0.1:3100/api/tasks \
+  -H 'Content-Type: application/json' \
+  -d '{"title":"Review sprint 2","priority":"high"}'
+```
 
-## Contributing
+| Method | Path            | Success                          |
+| ------ | --------------- | -------------------------------- |
+| POST   | /api/tasks      | 201 with the new task            |
+| GET    | /api/tasks      | 200 with all tasks, newest first |
+| PATCH  | /api/tasks/{id} | 200 with the updated task        |
+| DELETE | /api/tasks/{id} | 204 without a body               |
 
-1. Read the [architecture](docs/architecture.md) and [team workflow](AGENTS.md).
-   Run `git worktree list` and `git status -sb` to confirm your checkout and branch.
-2. Follow the [coding standards](docs/coding-standards.md). Add tests for changed
-   behavior and document consequential choices in the [decision log](docs/decisions.md).
-3. Before pushing, run formatting, lint, type checks, the full test suite and
-   the production build on the exact outgoing commit. Report any blocked or
-   failing checks and hold the push until they pass.
+PATCH accepts any nonempty subset of title, priority and completed. See the
+[OpenAPI contract](backend/openapi.yaml) and [validation rules](docs/task-behavior.md).
 
-Setup and test commands will be added when the tooling is available.
+## Verification
+
+```sh
+npx playwright install chromium --only-shell
+npm test
+npm run check
+```
+
+Vitest uses a temporary PostgreSQL cluster independent of your normal data.
+Chromium submits the React form and the test checks the outgoing POST and
+resulting SQL row. Supertest exercises valid and invalid POST bodies.
+The full check also runs formatting, lint, type checks and production builds.
+
+## Team workflow
+
+| Role                                    | Branch             | Responsibility                                    |
+| --------------------------------------- | ------------------ | ------------------------------------------------- |
+| [Conductor](AGENTS.md)                  | `todo/integration` | Shared tooling, code review and full verification |
+| [Frontend](.codex/agents/frontend.toml) | `todo/frontend`    | React interface and API client                    |
+| [Backend](.codex/agents/backend.toml)   | `todo/backend`     | Express middleware, PostgreSQL and OpenAPI        |
+| [Tests](.codex/agents/tests.toml)       | `todo/tests`       | Browser and HTTP coverage                         |
+
+Each specialist works in a separate Git worktree. Review the [architecture](docs/architecture.md),
+[coding standards](docs/coding-standards.md) and [decision log](docs/decisions.md)
+before contributing. Run the full gate on the outgoing commit before a push.

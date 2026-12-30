@@ -21,10 +21,8 @@ pushes. A passing run on a worker branch cannot establish that a merge works.
 5. Push only the reviewed branch when authorized. Never bypass checks or
    force-push shared history. CI repeats the checks after push.
 
-The repository has no runnable application or test scripts yet. Until the
-conductor wires them up, report this gap explicitly. For documentation,
-check links, examples and whitespace locally. These checks do not replace
-the test gate or authorize a push.
+Run `npm ci`, install the Chromium shell as described in the README and run
+`npm run check`. Also review documentation links, examples and whitespace.
 
 ## TypeScript and formatting
 
@@ -53,7 +51,7 @@ the test gate or authorize a push.
 - Add behavior tests with each feature and a regression test for each bug fix.
   Assert user-visible outcomes or HTTP responses. Avoid sleeps and assumptions
   about execution order.
-- Use Testing Library for React and Supertest for Express. Include failure
+- Use Playwright for browser workflows and Supertest for Express. Include failure
   paths and verify database effects. Keep tests independent and clean up fixtures.
 - Keep commits focused. Explain the reason for the change in the commit body
   or handoff. For consequential choices, add a [decision record](decisions.md)
