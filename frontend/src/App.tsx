@@ -10,6 +10,8 @@ import {
   Inbox,
   Plus,
   Trash2,
+  Moon,
+  Sun,
 } from 'lucide-react';
 import {
   priorities,
@@ -25,6 +27,49 @@ import runner from './runner.svg';
 
 const filters = ['All', 'Active', 'Completed'];
 const date = new Intl.DateTimeFormat('en-US', { weekday: 'long', month: 'long', day: 'numeric' });
+
+function ThemeToggle() {
+  const root = document.documentElement;
+  const [dark, setDark] = useState(root.dataset.theme === 'dark');
+
+  useEffect(() => {
+    if (root.dataset.explicitTheme) return;
+    const media = window.matchMedia?.('(prefers-color-scheme: dark)');
+    if (!media) return;
+    function sync() {
+      if (root.dataset.explicitTheme) return;
+      root.dataset.theme = media.matches ? 'dark' : 'light';
+      setDark(media.matches);
+    }
+    sync();
+    media.addEventListener('change', sync);
+    return () => media.removeEventListener('change', sync);
+  }, [root]);
+
+  function toggle() {
+    const theme = dark ? 'light' : 'dark';
+    root.dataset.theme = theme;
+    root.dataset.explicitTheme = 'true';
+    setDark(!dark);
+    try {
+      localStorage.setItem('taskforce-theme', theme);
+    } catch {
+      // The chosen theme is still active for this page.
+    }
+  }
+  const label = dark ? 'Switch to light mode' : 'Switch to dark mode';
+  return (
+    <button
+      className="theme-toggle"
+      type="button"
+      onClick={toggle}
+      aria-label={label}
+      title={label}
+    >
+      {dark ? <Sun size={18} /> : <Moon size={18} />}
+    </button>
+  );
+}
 
 function Priority({
   value,
@@ -289,10 +334,13 @@ export function App() {
             <CheckCheck size={33} strokeWidth={3} />
             Taskforce
           </div>
-          <span className="date">
-            <CalendarDays size={16} />
-            {date.format(new Date())}
-          </span>
+          <div className="header-tools">
+            <span className="date">
+              <CalendarDays size={16} />
+              {date.format(new Date())}
+            </span>
+            <ThemeToggle />
+          </div>
         </div>
       </header>
       <main className="wrap">

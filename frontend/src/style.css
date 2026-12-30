@@ -3,6 +3,13 @@
 }
 :root {
   --ink: #191c21;
+  --surface: white;
+  --hover: #f0f2eb;
+  --accent-ink: #191c21;
+  --danger: #b63524;
+  --focus: #5086d8;
+  --edge: var(--ink);
+  --shadow: var(--ink);
   --lime: #c0fb64;
   --line: #ddded6;
   --muted: #60655f;
@@ -50,12 +57,12 @@ button:disabled {
   cursor: default;
 }
 button:hover:not(:disabled) {
-  background: #f0f2eb;
+  background: var(--hover);
 }
 :focus-visible,
 .picker:focus-within,
 .sort:focus-within {
-  outline: 3px solid #5086d8;
+  outline: 3px solid var(--focus);
   outline-offset: 2px;
 }
 .wrap {
@@ -70,7 +77,7 @@ main {
   gap: 12px;
 }
 header {
-  background: var(--ink);
+  background: #191c21;
   color: white;
 }
 header .line {
@@ -84,7 +91,7 @@ header .line {
 }
 .brand svg {
   background: var(--lime);
-  color: var(--ink);
+  color: var(--accent-ink);
   padding: 4px;
   border-radius: 9px;
   transform: rotate(-6deg);
@@ -134,11 +141,11 @@ form {
   gap: 12px;
 }
 .compose {
-  background: white;
-  border: 2px solid var(--ink);
+  background: var(--surface);
+  border: 2px solid var(--edge);
   border-radius: 15px;
   padding: 12px;
-  box-shadow: 0 4px var(--ink);
+  box-shadow: 0 4px var(--shadow);
 }
 form input {
   flex: 1;
@@ -151,7 +158,7 @@ form input {
 }
 .compose:focus-within {
   box-shadow:
-    0 4px var(--ink),
+    0 4px var(--shadow),
     0 0 0 4px #c0fb6477;
 }
 .compose input:focus {
@@ -159,7 +166,8 @@ form input {
 }
 .primary {
   background: var(--lime);
-  border: 1.5px solid var(--ink);
+  color: var(--accent-ink);
+  border: 1.5px solid var(--accent-ink);
   height: 46px;
   padding: 0 20px;
   font-size: 15px;
@@ -195,7 +203,7 @@ form input {
 }
 .tabs [aria-pressed='true'] span {
   background: var(--lime);
-  color: var(--ink);
+  color: var(--accent-ink);
 }
 .sort,
 .picker {
@@ -241,7 +249,7 @@ select {
   opacity: 0.24;
 }
 .high {
-  color: #b63524;
+  color: var(--danger);
   background: #ffe9e5;
 }
 .medium {
@@ -253,20 +261,20 @@ select {
   background: #e7f1ff;
 }
 .picker {
-  background: white;
+  background: var(--surface);
   font-size: 14px;
   padding: 10px 12px;
   border: 1px solid var(--line);
 }
 .picker:hover {
-  background: #f7f7f2;
+  background: var(--hover);
 }
 .picker svg {
   color: var(--muted);
 }
 ul,
 .empty {
-  background: white;
+  background: var(--surface);
   margin: 0;
   padding: 0;
   border: 1px solid var(--line);
@@ -328,7 +336,7 @@ p {
 }
 .delete:hover:not(:disabled),
 [role='alert'] {
-  color: #b63524;
+  color: var(--danger);
 }
 [role='alert'] {
   margin-top: 16px;
@@ -438,7 +446,9 @@ h2 {
 .task span {
   white-space: pre-wrap;
 }
-:disabled {
+button:disabled,
+input:disabled,
+.picker:has(select:disabled) {
   opacity: 0.6;
 }
 .actions {
@@ -447,7 +457,7 @@ h2 {
 }
 .popup,
 dialog {
-  background: white;
+  background: var(--surface);
   color: var(--ink);
   border: 1px solid var(--line);
   box-shadow: 0 5px 18px #191c2118;
@@ -467,7 +477,7 @@ dialog {
   gap: 10px;
 }
 .popup .delete {
-  color: #b63524;
+  color: var(--danger);
 }
 dialog {
   width: min(430px, 94%);
@@ -495,4 +505,94 @@ dialog::backdrop {
   .edit .picker {
     padding: 6px;
   }
+}
+
+.header-tools {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+.theme-toggle {
+  color: var(--lime);
+  border: 1px solid #555b61;
+  border-radius: 50%;
+}
+.theme-toggle:hover:not(:disabled) {
+  background: #34393e;
+}
+@media (max-width: 480px) {
+  .header-tools {
+    gap: 8px;
+  }
+  .date {
+    max-width: 110px;
+    text-align: right;
+  }
+  .date svg {
+    display: none;
+  }
+}
+@media (max-width: 330px) {
+  .date {
+    display: none;
+  }
+}
+:root[data-theme='dark'] {
+  --ink: #f2f4ed;
+  --muted: #bdc2bc;
+  --surface: #24282e;
+  --hover: #353a42;
+  --line: #444b52;
+  --danger: #ff9e93;
+  --edge: #777e85;
+  --shadow: #080a0c;
+  --focus: #a2cbff;
+}
+[data-theme='dark'] header {
+  background: #101215;
+}
+[data-theme='dark'] .tabs [aria-pressed='true'] {
+  background: #41494f;
+}
+[data-theme='dark'] .tabs [aria-pressed='false'] span,
+[data-theme='dark'] .track {
+  background: #373c42;
+}
+[data-theme='dark'] .track i {
+  background: var(--lime);
+}
+[data-theme='dark'] .done span,
+[data-theme='dark'] input::placeholder {
+  color: #adb3ac;
+}
+[data-theme='dark'] .tick {
+  color: var(--accent-ink);
+}
+[data-theme='dark'] li + li {
+  border-color: var(--line);
+}
+[data-theme='dark'] .high {
+  color: #ffaa9e;
+  background: #4a2929;
+}
+[data-theme='dark'] .medium {
+  color: #ffd485;
+  background: #483619;
+}
+[data-theme='dark'] .low {
+  color: #a4cbff;
+  background: #213754;
+}
+[data-theme='dark'] .picker {
+  background: var(--surface);
+  border-color: var(--edge);
+}
+[data-theme='dark'] .picker:hover {
+  background: var(--hover);
+}
+[data-theme='dark'] dialog::backdrop {
+  background: #07090bb8;
+}
+[data-theme='dark'] .edit input {
+  border-color: var(--edge);
 }
