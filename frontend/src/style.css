@@ -596,3 +596,138 @@ dialog::backdrop {
 [data-theme='dark'] .edit input {
   border-color: var(--edge);
 }
+.access {
+  display: grid;
+  grid-template-columns: 1fr minmax(320px, 390px);
+  align-items: center;
+  gap: 52px;
+  padding-block: clamp(35px, 8vh, 110px);
+}
+.access img {
+  width: min(235px, 64%);
+  margin-bottom: 20px;
+}
+.access h1 {
+  font-size: clamp(38px, 5vw, 54px);
+}
+.access p,
+.account-bar,
+.offer {
+  color: var(--muted);
+  line-height: 1.6;
+}
+.access-panel,
+.offer {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  padding: 26px;
+  box-shadow: 0 4px #10121512;
+}
+.access-panel form {
+  display: grid;
+  gap: 16px;
+  margin: 20px 0 8px;
+}
+.access-panel label {
+  font-size: 14px;
+  font-weight: 600;
+}
+.access-panel input:not([type='checkbox']) {
+  display: block;
+  margin-top: 6px;
+  border: 1px solid var(--edge);
+  width: 100%;
+  font-size: 16px;
+}
+.access-panel input[type='checkbox'] {
+  margin: 0 4px 0 0;
+  vertical-align: middle;
+  accent-color: #73a638;
+  width: 16px;
+  height: 16px;
+}
+.access-panel .line {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.access-panel .line button {
+  padding: 4px 0;
+}
+.access-panel > button {
+  width: 100%;
+}
+.access-panel p {
+  font-size: 13px;
+  margin-bottom: 0;
+}
+.access-panel hr {
+  border: 0;
+  border-top: 1px solid var(--line);
+  margin: 18px 0;
+}
+.secondary {
+  border: 1px solid var(--line);
+  color: var(--ink);
+  padding: 10px 14px;
+}
+.account-bar {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+  padding: 18px 0 0;
+  font-size: 14px;
+}
+.account-bar span {
+  margin-right: auto;
+  overflow-wrap: anywhere;
+}
+.offer {
+  margin-top: 15px;
+  padding: 14px 20px;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.offer p {
+  margin: 0;
+  flex: 1 1 290px;
+}
+.offer strong {
+  color: var(--ink);
+}
+.empty button {
+  margin: 8px auto;
+}
+@media (max-width: 760px) {
+  .access {
+    display: block;
+    max-width: 425px;
+    padding-block: 22px;
+  }
+  .access img {
+    width: 110px;
+    margin: 0;
+    float: right;
+  }
+  .access h1 {
+    font-size: clamp(25px, 6vw, 32px);
+    margin: 0;
+  }
+  .access section:first-child p {
+    font-size: 14px;
+    clear: both;
+    margin: 10px 0 16px;
+  }
+  .access-panel {
+    padding: 20px;
+  }
+  .account-bar span {
+    flex-basis: 100%;
+  }
+  .account-bar span:first-child:nth-last-child(2) {
+    flex-basis: auto;
+  }
+}

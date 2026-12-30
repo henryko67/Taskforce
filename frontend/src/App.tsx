@@ -18,11 +18,16 @@ import {
   isPriority,
   type Priority as Level,
   type Task,
-  listTasks,
-  createTask,
-  patchTask,
-  deleteTask,
+  type Store,
+  type Write,
+  type Changes,
+  request,
+  session,
+  accountStore,
+  ApiError,
 } from './api.js';
+import { Access, ImportOffer, type Account } from './Access.js';
+import { broadcast, listen } from './guest.js';
 import runner from './runner.svg';
 
 const filters = ['All', 'Active', 'Completed'];
@@ -129,12 +134,12 @@ function Actions({
   task,
   busy,
   remove,
-  onSaved,
+  editTask,
 }: {
   task: Task;
   busy: boolean;
   remove: () => void;
-  onSaved: (saved: Task) => void;
+  editTask: (changes: Changes) => Promise<void>;
 }) {
   const trigger = useRef<HTMLButtonElement>(null);
   const dialog = useRef<HTMLDialogElement>(null);
@@ -173,9 +178,8 @@ function Actions({
     setSaving(true);
     setError('');
     try {
-      const saved = await patchTask(task.id, { title: result.title, priority });
+      await editTask({ title: result.title, priority });
       dialog.current?.close();
-      onSaved(saved);
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -255,7 +259,15 @@ function Actions({
   );
 }
 
-export function App() {
+type Workspace = {
+  store: Store;
+  account?: Account;
+  temporary?: boolean;
+  signal: AbortSignal;
+  exit: (all?: boolean) => void;
+  expired: () => void;
+};
+function Tasks({ store, account, temporary, signal, exit, expired }: Workspace) {
   const [tasks, setTasks] = useState<Task[] | null>(null);
   const [error, setError] = useState('');
   const [validation, setValidation] = useState('');
@@ -278,15 +290,59 @@ export function App() {
     }
   }
 
-  function load() {
-    return run(async () => {
-      setTasks(await listTasks());
-    });
+  const revision = useRef(-1n);
+  const generation = useRef(0);
+  const attempt = useRef<Extract<Write, { kind: 'create' }> | null>(null);
+  const [available, setAvailable] = useState(!account);
+
+  async function load() {
+    const epoch = generation.current;
+    try {
+      const snapshot = await store.read();
+      if (
+        !snapshot ||
+        signal.aborted ||
+        epoch !== generation.current ||
+        snapshot.revision < revision.current
+      )
+        return;
+      revision.current = snapshot.revision;
+      setTasks(snapshot.tasks);
+      setAvailable(true);
+    } catch (err) {
+      if (epoch === generation.current && !signal.aborted) setError(errorMessage(err));
+    }
   }
   useEffect(() => {
-    void load();
-  }, []);
+    let queued = false;
+    const stop = store.watch(
+      () => {
+        if (queued) return;
+        queued = true;
+        queueMicrotask(() => {
+          queued = false;
+          if (!signal.aborted) void load();
+        });
+      },
+      () => {
+        generation.current++;
+        setAvailable(false);
+        setTasks(null);
+      },
+    );
+    return () => {
+      generation.current++;
+      stop();
+    };
+  }, [store]);
 
+  async function write(op: Write) {
+    try {
+      await store.write(op);
+    } finally {
+      if (!signal.aborted) await load();
+    }
+  }
   function add(event: SubmitEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!tasks || busy) return;
@@ -296,8 +352,20 @@ export function App() {
       return;
     }
     void run(async () => {
-      const saved = await createTask(result.title, priority);
-      setTasks([saved, ...tasks]);
+      if (
+        !attempt.current ||
+        attempt.current.title !== result.title ||
+        attempt.current.priority !== priority
+      ) {
+        attempt.current = {
+          kind: 'create',
+          key: crypto.randomUUID(),
+          title: result.title,
+          priority,
+        };
+      }
+      await write(attempt.current);
+      attempt.current = null;
       setFilter('All');
       setTitle('');
       setPriority('medium');
@@ -306,17 +374,14 @@ export function App() {
 
   function update(task: Task, remove = false) {
     if (!tasks) return;
-    void run(async () => {
-      if (remove) {
-        await deleteTask(task.id);
-        setTasks(tasks.filter((item) => item.id !== task.id));
-      } else {
-        const saved = await patchTask(task.id, { completed: !task.completed });
-        setTasks(tasks.map((item) => (item.id === saved.id ? saved : item)));
-      }
-    });
+    void run(() =>
+      write(
+        remove
+          ? { kind: 'delete', id: task.id }
+          : { kind: 'patch', id: task.id, changes: { completed: !task.completed } },
+      ),
+    );
   }
-
   const total = tasks?.length ?? 0;
   const done = tasks?.filter((task) => task.completed).length ?? 0;
   const visible = (tasks ?? []).filter(
@@ -326,6 +391,265 @@ export function App() {
   if (sort === 'priority')
     visible.sort((a, b) => priorities.indexOf(b.priority) - priorities.indexOf(a.priority));
   const disabled = busy || !tasks;
+  return (
+    <>
+      <main className="wrap">
+        <div className="account-bar">
+          <span>
+            {account
+              ? available
+                ? account.user.email
+                : 'Checking connection…'
+              : temporary
+                ? 'Temporary list · Unsaved'
+                : 'Guest · This browser only'}
+          </span>
+          {account ? (
+            <>
+              <button onClick={() => exit(true)}>Sign out everywhere</button>
+              <button className="secondary" onClick={() => exit()}>
+                Sign out
+              </button>
+            </>
+          ) : (
+            <button className="secondary" onClick={() => exit()}>
+              Sign in
+            </button>
+          )}
+        </div>
+        {available ? (
+          <>
+            {account && (
+              <ImportOffer account={account} signal={signal} refresh={load} expired={expired} />
+            )}
+            <section className="line hero">
+              <div>
+                <h1>My tasks</h1>
+                <div className="progress" aria-live="polite">
+                  <span className="track">
+                    <i style={{ width: (total ? (done / total) * 100 : 0) + '%' }} />
+                  </span>
+                  {done} of {total} complete
+                </div>
+              </div>
+              <img alt="" src={runner} />
+            </section>
+
+            <form className="compose" onSubmit={add}>
+              <input
+                aria-label="Task title"
+                value={title}
+                disabled={disabled}
+                aria-invalid={!!validation}
+                placeholder="What needs to be done?"
+                onChange={(e) => {
+                  setTitle(e.target.value);
+                  setValidation('');
+                }}
+              />
+              <Priority value={priority} change={setPriority} disabled={disabled} />
+              <button disabled={disabled} className="primary">
+                <Plus size={19} /> Add task
+              </button>
+            </form>
+            {validation && <div role="alert">{validation}</div>}
+            {error && (
+              <div role="alert" className="line">
+                {error}
+                <button disabled={busy} onClick={load}>
+                  {tasks ? 'Reload' : 'Retry'}
+                </button>
+              </div>
+            )}
+            <div className="line tools">
+              <div className="tabs">
+                {filters.map((name, i) => (
+                  <button
+                    key={name}
+                    aria-label={name}
+                    aria-pressed={filter === name}
+                    onClick={() => {
+                      setFilter(name);
+                    }}
+                  >
+                    {name}
+                    <span>{[total, total - done, done][i]}</span>
+                  </button>
+                ))}
+              </div>
+              <label className="sort">
+                <ArrowDownWideNarrow size={17} />
+                <span>{sort}</span>
+                <ChevronDown size={14} />
+                <select
+                  value={sort}
+                  aria-label="Sort tasks"
+                  onChange={(e) => setSort(e.target.value)}
+                >
+                  <option value="newest">Newest</option>
+                  <option value="oldest">Oldest</option>
+                  <option value="priority">Priority</option>
+                </select>
+              </label>
+            </div>
+            {!tasks ? (
+              !error && (
+                <div className="empty" role="status">
+                  Loading tasks…
+                </div>
+              )
+            ) : !visible.length ? (
+              <div className="empty">
+                <Inbox size={34} />
+                <h2>
+                  {filter === 'All'
+                    ? 'No tasks yet'
+                    : filter === 'Active'
+                      ? 'All caught up'
+                      : 'No completed tasks yet'}
+                </h2>
+                {filter === 'All'
+                  ? 'Add a task above to get started.'
+                  : filter === 'Active'
+                    ? 'No active tasks right now.'
+                    : 'Check off a task to see it here.'}
+              </div>
+            ) : (
+              <ul>
+                {visible.map((task) => (
+                  <li key={task.id}>
+                    <label className={task.completed ? 'task done' : 'task'}>
+                      <input
+                        type="checkbox"
+                        aria-label={task.title}
+                        checked={task.completed}
+                        disabled={busy}
+                        onChange={() => update(task)}
+                      />
+                      <Check className="tick" strokeWidth={3} size={15} />
+                      <span>{task.title}</span>
+                    </label>
+                    <Priority value={task.priority} />
+
+                    <Actions
+                      task={task}
+                      busy={busy}
+                      remove={() => update(task, true)}
+                      editTask={(changes) => write({ kind: 'patch', id: task.id, changes })}
+                    />
+                  </li>
+                ))}
+              </ul>
+            )}
+          </>
+        ) : (
+          <div className="empty" role="status">
+            {error || 'Connecting to your private list…'}
+            <button onClick={() => window.location.reload()}>Reconnect</button>
+          </div>
+        )}
+      </main>
+    </>
+  );
+}
+
+type Screen =
+  { kind: 'loading' | 'access' | 'leaving' | 'failed' } | { kind: 'tasks'; workspace: Workspace };
+export function App() {
+  const [screen, setScreen] = useState<Screen>({ kind: 'loading' });
+  const controller = useRef(new AbortController());
+  const pending = useRef<{ csrf: string; all: boolean } | null>(null);
+  function clear() {
+    controller.current.abort();
+    controller.current = new AbortController();
+  }
+  function close() {
+    clear();
+    setScreen({ kind: 'access' });
+  }
+  function open(account: Account) {
+    clear();
+    const signal = controller.current.signal;
+    const expired = () => {
+      if (!signal.aborted) close();
+    };
+    const store = accountStore(account.user.id, account.csrf, signal, expired);
+    setScreen({
+      kind: 'tasks',
+      workspace: {
+        account,
+        store,
+        signal,
+        expired,
+        exit: (all = false) => {
+          if (signal.aborted) return;
+          pending.current = { csrf: account.csrf, all };
+          void logout();
+        },
+      },
+    });
+  }
+  async function logout() {
+    const target = pending.current;
+    if (!target) return;
+    clear();
+    setScreen({ kind: 'leaving' });
+    broadcast('reset');
+    try {
+      await request(target.all ? 'session/all' : 'session', 'DELETE', target.csrf);
+    } catch (err) {
+      if (!(err instanceof ApiError && err.status === 401)) {
+        if (pending.current === target) setScreen({ kind: 'failed' });
+        return;
+      }
+    }
+    if (pending.current === target) {
+      pending.current = null;
+      close();
+    }
+  }
+  async function restore() {
+    clear();
+    const signal = controller.current.signal;
+    setScreen({ kind: 'loading' });
+    try {
+      const current = await session(signal);
+      if (signal.aborted) return;
+      if (current.user) open({ user: current.user, csrf: current.csrf });
+      else close();
+    } catch {
+      if (!signal.aborted) close();
+    }
+  }
+  useEffect(() => {
+    const unlisten = listen((type) => {
+      if (type === 'reset' && !pending.current) close();
+    });
+    function hide() {
+      clear();
+      setScreen({ kind: 'loading' });
+    }
+    function show(event: PageTransitionEvent) {
+      if (event.persisted) {
+        if (pending.current) void logout();
+        else void restore();
+      }
+    }
+    function retry() {
+      if (pending.current) void logout();
+    }
+    window.addEventListener('pagehide', hide);
+    window.addEventListener('pageshow', show);
+    window.addEventListener('online', retry);
+    void restore();
+    return () => {
+      unlisten();
+      clear();
+      window.removeEventListener('pagehide', hide);
+      window.removeEventListener('pageshow', show);
+      window.removeEventListener('online', retry);
+    };
+  }, []);
   return (
     <>
       <header>
@@ -343,126 +667,45 @@ export function App() {
           </div>
         </div>
       </header>
-      <main className="wrap">
-        <section className="line hero">
-          <div>
-            <h1>My tasks</h1>
-            <div className="progress" aria-live="polite">
-              <span className="track">
-                <i style={{ width: (total ? (done / total) * 100 : 0) + '%' }} />
-              </span>
-              {done} of {total} complete
-            </div>
-          </div>
-          <img alt="" src={runner} />
-        </section>
-
-        <form className="compose" onSubmit={add}>
-          <input
-            aria-label="Task title"
-            value={title}
-            disabled={disabled}
-            aria-invalid={!!validation}
-            placeholder="What needs to be done?"
-            onChange={(e) => {
-              setTitle(e.target.value);
-              setValidation('');
-            }}
-          />
-          <Priority value={priority} change={setPriority} disabled={disabled} />
-          <button disabled={disabled} className="primary">
-            <Plus size={19} /> Add task
-          </button>
-        </form>
-        {validation && <div role="alert">{validation}</div>}
-        {error && (
-          <div role="alert" className="line">
-            {error}
-            <button disabled={busy} onClick={load}>
-              {tasks ? 'Reload' : 'Retry'}
-            </button>
-          </div>
-        )}
-        <div className="line tools">
-          <div className="tabs">
-            {filters.map((name, i) => (
-              <button
-                key={name}
-                aria-label={name}
-                aria-pressed={filter === name}
-                onClick={() => {
-                  setFilter(name);
-                }}
-              >
-                {name}
-                <span>{[total, total - done, done][i]}</span>
-              </button>
-            ))}
-          </div>
-          <label className="sort">
-            <ArrowDownWideNarrow size={17} />
-            <span>{sort}</span>
-            <ChevronDown size={14} />
-            <select value={sort} aria-label="Sort tasks" onChange={(e) => setSort(e.target.value)}>
-              <option value="newest">Newest</option>
-              <option value="oldest">Oldest</option>
-              <option value="priority">Priority</option>
-            </select>
-          </label>
-        </div>
-        {!tasks ? (
-          !error && (
-            <div className="empty" role="status">
-              Loading tasks…
-            </div>
-          )
-        ) : !visible.length ? (
+      {screen.kind === 'access' ? (
+        <Access
+          signal={controller.current.signal}
+          enter={(account) => {
+            broadcast('reset');
+            open(account);
+          }}
+          close={close}
+          guest={(store, temporary) =>
+            setScreen({
+              kind: 'tasks',
+              workspace: {
+                store,
+                temporary,
+                signal: controller.current.signal,
+                expired: close,
+                exit: close,
+              },
+            })
+          }
+        />
+      ) : screen.kind === 'tasks' ? (
+        <Tasks {...screen.workspace} />
+      ) : (
+        <main className="wrap">
           <div className="empty">
-            <Inbox size={34} />
-            <h2>
-              {filter === 'All'
-                ? 'No tasks yet'
-                : filter === 'Active'
-                  ? 'All caught up'
-                  : 'No completed tasks yet'}
-            </h2>
-            {filter === 'All'
-              ? 'Add a task above to get started.'
-              : filter === 'Active'
-                ? 'No active tasks right now.'
-                : 'Check off a task to see it here.'}
+            {screen.kind === 'failed' ? (
+              <>
+                <p role="alert">Sign-out is incomplete. Reconnect to finish signing out.</p>
+                <button onClick={logout}>Retry sign out</button>
+              </>
+            ) : screen.kind === 'leaving' ? (
+              'Signing out…'
+            ) : (
+              'Checking session…'
+            )}
           </div>
-        ) : (
-          <ul>
-            {visible.map((task) => (
-              <li key={task.id}>
-                <label className={task.completed ? 'task done' : 'task'}>
-                  <input
-                    type="checkbox"
-                    aria-label={task.title}
-                    checked={task.completed}
-                    disabled={busy}
-                    onChange={() => update(task)}
-                  />
-                  <Check className="tick" strokeWidth={3} size={15} />
-                  <span>{task.title}</span>
-                </label>
-                <Priority value={task.priority} />
-
-                <Actions
-                  task={task}
-                  busy={busy}
-                  remove={() => update(task, true)}
-                  onSaved={(saved) => {
-                    setTasks(tasks.map((item) => (item.id === saved.id ? saved : item)));
-                    setError('');
-                  }}
-                />
-              </li>
-            ))}
-          </ul>
-        )}
-      </main>
+        </main>
+      )}
     </>
   );
 }
