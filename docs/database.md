@@ -1,0 +1,109 @@
+# PostgreSQL reference
+
+The app owns one table, `tasks`. Each row represents one task in the shared
+list. The All, Active and Completed views filter the same rows. Changing a
+task's status updates a boolean. Deleting a task removes the row permanently.
+There are no user, priority or history tables and no foreign keys.
+
+## Data dictionary
+
+The [schema SQL](../backend/migrations/001_tasks.sql) defines the columns.
+Every column is required in the stored row. The client supplies only title
+and priority on creation. PostgreSQL fills the other three values.
+
+| SQL column | API field | PostgreSQL type | Default           | Meaning and constraints                                                                                                |
+| ---------- | --------- | --------------- | ----------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| id         | id        | uuid            | gen_random_uuid() | Primary key. Identifies the task even if its title changes.                                                            |
+| title      | title     | text            | None              | 1–200 characters with no leading or trailing ordinary spaces. Duplicate titles are allowed.                            |
+| priority   | priority  | text            | None              | CHECK allows exactly low, medium or high. Medium is a UI selection, not a database default.                            |
+| completed  | completed | boolean         | false             | True marks completion. Setting false reopens the task.                                                                 |
+| created_at | createdAt | timestamptz     | clock_timestamp() | Creation instant assigned when the row is inserted. Edits leave it unchanged. The API returns an ISO timestamp in UTC. |
+
+The primary key creates a unique index on id. The migration defines no other
+indexes. The list query orders by created_at descending, then id descending
+to break ties. A UUID tie-breaker provides consistent ordering without
+implying which tied row was inserted first.
+
+## Which layer checks what?
+
+The [Express handlers](../backend/app.ts) accept Unicode letters, decimal digits
+and ordinary spaces in titles. They trim outer spaces before writing. The SQL
+constraint checks length and outer spaces but does not enforce the character
+allowlist. For example, the API rejects `Buy milk!` even though the database
+would accept it in a direct insert. Use the API for application writes.
+
+The server also rejects unknown fields and controls which fields clients can
+change. PostgreSQL defaults apply when columns are omitted. Explicit NULL
+violates the required columns. See [task behavior](task-behavior.md) for the
+full HTTP rules.
+
+## Connection settings
+
+[server.ts](../server.ts) reads two environment variables. [runtime.ts](../runtime.ts)
+uses the resulting settings to choose the database.
+
+| Setting      | Default | Purpose                                                                                                    |
+| ------------ | ------- | ---------------------------------------------------------------------------------------------------------- |
+| DATABASE_URL | Unset   | Supply a PostgreSQL connection URI to use an external database. Otherwise the app starts local PostgreSQL. |
+| PORT         | 3100    | HTTP port for React, Express and Swagger. Changing it does not set the PostgreSQL port.                    |
+
+### Local database
+
+- Host is `127.0.0.1`. Database and role are both `postgres`.
+- The runtime picks a free TCP port on each launch. To find the active port
+  from the running checkout, run `sed -n '4p' .data/postgres/postmaster.pid`
+  on Linux. The number can change after a restart.
+- The cluster lives under `.data/postgres/`. The generated credential lives in
+  `.data/password`. Keep both private. Each Git worktree has its own ignored
+  data directory, so starting the app in another checkout can show an empty list.
+- The [test suite](../tests/create.test.ts) starts a separate temporary cluster
+  and removes it after the run.
+
+### External database
+
+The URI takes the form `postgresql://USER:PASSWORD@HOST:PORT/DATABASE`.
+Supply it through the process environment. Keep real credentials out of Git
+and screenshots. Use a dedicated database because startup runs schema SQL.
+The migration uses an unqualified table name, so the connection's search path
+determines which schema contains tasks.
+
+## Inspect the running database
+
+Run these read-only queries in a PostgreSQL client connected to the app's
+database. The first confirms which instance and schema you are looking at.
+
+```sql
+SELECT current_database(), current_schema(), current_user, inet_server_port();
+```
+
+Compare the live column definitions with the dictionary above.
+
+```sql
+SELECT column_name, data_type, is_nullable, column_default
+FROM information_schema.columns
+WHERE table_schema = current_schema() AND table_name = 'tasks'
+ORDER BY ordinal_position;
+```
+
+Inspect the primary key and check constraints.
+
+```sql
+SELECT conname, pg_get_constraintdef(oid) AS definition
+FROM pg_constraint
+WHERE conrelid = 'tasks'::regclass AND contype IN ('p', 'c')
+ORDER BY conname;
+```
+
+Compare the three tab counts with the stored data without exposing task titles.
+
+```sql
+SELECT count(*) AS total,
+       count(*) FILTER (WHERE NOT completed) AS active,
+       count(*) FILTER (WHERE completed) AS completed
+FROM tasks;
+```
+
+If a column differs from this reference, check the connected instance first.
+The [migration runner](../backend/migrate.ts) creates a missing table but
+does not reconcile an existing one. See [backend lifecycle](backend.md) for
+startup, connection pooling and schema evolution.

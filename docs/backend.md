@@ -1,5 +1,7 @@
 # How the ToDo backend works
 
+See the [PostgreSQL reference](database.md) for storage details and inspection queries.
+
 Start with two questions. **Who owns the database connection?** The runtime
 creates one pool per application launch and closes it on shutdown. **Who
 decides whether an edit is valid?** Express checks the request before it

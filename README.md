@@ -5,6 +5,7 @@ priority, edit it, mark it complete or reopen it. Filter by status and use the
 row menu to edit or delete a task from any view.
 
 Read [How the backend works](docs/backend.md) for a guided tour of startup, request validation, SQL and connection pooling.
+See the [PostgreSQL reference](docs/database.md) for column definitions, connection settings and read-only inspection queries.
 
 ## Run locally
 
