@@ -3,7 +3,14 @@ import type { Express, Response } from 'express';
 import { digest, lookup } from './session.js';
 import { HttpError } from './http.js';
 
-type Stream = { res: Response; ownerId: string; key: string; active: boolean; checking: boolean };
+type Stream = {
+  res: Response;
+  ownerId: string;
+  key: string;
+  active: boolean;
+  revoked: boolean;
+  checking: boolean;
+};
 
 function emit(stream: Stream, event: string, revision?: string) {
   const data = JSON.stringify({ ownerId: stream.ownerId, revision });
@@ -42,11 +49,15 @@ export function events(app: Express, pool: Pool): void {
     if (!payload) return;
     const [id, revision] = payload.split(':');
     for (const stream of streams) {
-      if (!stream.active) continue;
+      if (stream.res.writableEnded) continue;
       if (channel === 'todo_logout' && stream.key === id) {
-        emit(stream, 'logout');
-        stream.res.end();
-      } else if (channel === 'todo_changed' && stream.ownerId === id) {
+        // A logout can arrive while the initial session query is in flight.
+        stream.revoked = true;
+        if (stream.active) {
+          emit(stream, 'logout');
+          stream.res.end();
+        }
+      } else if (stream.active && channel === 'todo_changed' && stream.ownerId === id) {
         emit(stream, 'changed', revision);
       }
     }
@@ -57,8 +68,8 @@ export function events(app: Express, pool: Pool): void {
     stream.checking = true;
     try {
       const session = await lookup(pool, stream.key);
-      if (!streams.has(stream)) return;
-      if (!session) {
+      if (!streams.has(stream) || stream.res.writableEnded) return;
+      if (!session || stream.revoked) {
         emit(stream, 'logout');
         stream.res.end();
       } else {
@@ -106,6 +117,7 @@ export function events(app: Express, pool: Pool): void {
       key,
       ownerId: res.locals.ownerId,
       active: false,
+      revoked: false,
       checking: false,
     };
     streams.add(stream);
