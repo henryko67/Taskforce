@@ -98,8 +98,15 @@ the application level. Browser storage does not promise forensic erasure.
 For live accounts, open the newest verification email, complete the confirmation
 on Firebase's hosted page and return to sign in. A correct password with an unverified email returns HTTP 403 and
 `EMAIL_NOT_VERIFIED`. Choose **Resend verification email** to request another
-link. Failed sign-ins do not automatically send email. For password resets, request a new
-link from Forgot password. Existing links do not change when configuration
+link. Failed sign-ins do not automatically send email.
+
+**Forgot password?** works before email verification. Requesting a link leaves
+the account unverified. Completing the reset proves access to the mailbox, so
+Firebase marks the address verified. The user can then sign in with the new
+password without a separate verification step. The previous password and the
+used reset code no longer work.
+
+Existing links do not change when configuration
 changes. Never paste an action link into a support ticket or application form.
 
 Firebase includes its web API key in hosted action URLs. This project identifier

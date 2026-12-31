@@ -46,3 +46,13 @@ tests. Return APPROVE with rationale or REQUEST CHANGES with specific findings.
 The conductor resolves blockers and requests another review of any revised code.
 Record the review outcome and checks in the handoff. Local agent approval
 does not authorize a push or count as a GitHub review.
+
+## Test design
+
+For each feature, the test agent identifies the starting states and what should
+change after success, failure, cancellation or a repeated action. Include users
+who enter a flow partway through another one, such as requesting a password
+reset before verifying an email. Check what must stay unchanged as well as what
+must change. For one-time links, distinguish requesting, using and reusing the
+link. Report uncovered cases and propose tests outside the approved scope.
+Use isolated fixtures and keep credentials and action links out of test output.
