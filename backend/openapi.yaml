@@ -209,11 +209,21 @@ paths:
                   $ref: '#/components/schemas/Task'
               example: []
           headers:
+            X-Confirmed-Keys:
+              description: Comma-separated subset of requested keys with committed create receipts for this account.
+              schema:
+                type: array
+                maxItems: 100
+                items:
+                  type: string
+                  format: uuid
             X-Revision:
               description: Account revision of this snapshot
               schema:
                 type: string
                 pattern: ^[0-9]+$
+        '400':
+          $ref: '#/components/responses/Invalid'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -224,6 +234,18 @@ paths:
           $ref: '#/components/responses/Failure'
       parameters:
         - in: header
+          name: X-Pending-Keys
+          required: false
+          description: Comma-separated create request keys to reconcile against this snapshot.
+          style: simple
+          explode: false
+          schema:
+            type: array
+            maxItems: 100
+            items:
+              type: string
+              format: uuid
+        - in: header
           name: X-CSRF-Token
           required: false
           description: Optional guard against a stale tab reading another account.
@@ -232,6 +254,10 @@ paths:
     post:
       summary: Create an incomplete task
       operationId: createTask
+      description: |
+        Allows 60 create attempts per account per 60-second window across all devices.
+        Includes retries. On HTTP 429, wait at least Retry-After seconds before
+        retrying with the same Idempotency-Key. IP limits also apply.
       requestBody:
         required: true
         content:
@@ -353,6 +379,10 @@ paths:
   /api/tasks/import:
     post:
       operationId: importTasks
+      description: |
+        Allows 5 import attempts per account per 60-second window across all devices.
+        Includes retries. On HTTP 429, wait at least Retry-After seconds before
+        retrying with the same Idempotency-Key. IP limits also apply.
       summary: Import a confirmed local list atomically, skipping matching source keys already imported
       requestBody:
         required: true
@@ -516,7 +546,12 @@ components:
           required:
             - id
             - email
+            - outboxKey
           properties:
+            outboxKey:
+              type: string
+              pattern: '^[a-f0-9]{64}$'
+              description: Account key for pending browser tasks. Keep in memory only and never log it.
             id:
               type: string
               format: uuid
@@ -593,6 +628,12 @@ components:
             message: Send application/json.
     Limited:
       description: Try again later.
+      headers:
+        Retry-After:
+          description: Seconds until retry for IP or account limits.
+          schema:
+            type: integer
+            minimum: 1
       content:
         application/json:
           schema:
