@@ -14,7 +14,7 @@ the edit before opening the task transaction. PostgreSQL enforces the table cons
 | [server.ts](../server.ts)                   | Environment variables, port 3100, SIGINT and SIGTERM  | Only the long-running process needs these defaults and signal handlers.         |
 | [runtime.ts](../runtime.ts)                 | `launch()` returns `{ url, pool, close }`             | The server and tests can start the same stack with different storage and ports. |
 | [backend/migrate.ts](../backend/migrate.ts) | Runs ordered SQL migrations in one locked transaction | Startup checks database access and prepares the table before accepting traffic. |
-| [backend/app.ts](../backend/app.ts)         | `createApp(pool)`, validation, routes and errors      | Route handlers use the supplied pool without knowing how PostgreSQL started.    |
+| [backend/app.ts](../backend/app.ts)         | `createApp`, validation, routes and errors            | Route handlers use the supplied pool without knowing how PostgreSQL started.    |
 
 ```mermaid
 flowchart TD
@@ -24,7 +24,8 @@ flowchart TD
   R -->|No connection string| L[Start local PostgreSQL]
   E --> P[Create one pg.Pool]
   L --> P
-  P --> M[Run schema SQL]
+  P --> B[Bind database to Firebase project]
+  B --> M[Run schema SQL]
   M --> A[Create Express app with pool]
   A --> H[Serve API, Swagger UI and React on loopback]
 ```
@@ -45,9 +46,9 @@ a plausible response without saving anything.
 ### Who starts and stops PostgreSQL?
 
 - **Local mode.** The runtime starts a real PostgreSQL process on loopback.
-  The emulator uses .data/demo. In live local mode the cluster lives in `.data/postgres` and the generated password in
+  The demo app uses `.data/demo` for PostgreSQL. In live local mode the cluster lives in `.data/postgres` and the generated password in
   `.data/password`. Restarting the app reuses the cluster. Keep both private.
-- **External mode.** The entry point passes `DATABASE_URL` to the runtime.
+- **External mode.** Only live mode accepts `DATABASE_URL`.
   The app still runs the schema SQL, so use a dedicated database. The
   external service owns its own startup and shutdown.
 
@@ -192,7 +193,7 @@ queries efficiently. Ten is our starting default, not a measured optimum.
    can open 50 connections to the same database. Reserve capacity for other
    services, administration and overlapping deployments.
 2. **Measure under comparable traffic.** Hold the dataset and read/write mix
-   fixed. Compare pool limits such as 1, 2, 5 and 10. Record throughput, errors,
+   fixed. With SSE active, reserve a listener connection and compare limits such as 2, 5 and 10. Record throughput, errors,
    95th-percentile response time and time waiting for a client. The app
    currently has no continuous collection of these measurements.
 3. **Interpret the queue.** Sample `pool.totalCount`, `pool.idleCount` and

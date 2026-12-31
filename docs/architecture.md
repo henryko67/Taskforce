@@ -17,6 +17,33 @@ See [How the backend works](backend.md) for the startup sequence, a worked PATCH
 | Vitest, Playwright and Supertest | Tests     | Check user interactions, API behavior and persistence against an isolated database  |
 | Shared tooling and integration   | Conductor | Coordinate dependencies, review contract changes and verify the assembled app       |
 
+## Identity and storage boundaries
+
+One Express process serves the built UI, Swagger and REST on `127.0.0.1`.
+Changing PORT does not change that binding. The same process hosts SSE.
+See the [security roadmap](security-roadmap.md) before considering public access.
+
+```mermaid
+flowchart LR
+  G[Guest UI] --> L[Local IndexedDB list]
+  L -->|Confirmed import only| R[Signed-in React UI]
+  R -->|Email and password via SDK| F[Firebase Auth or emulator]
+  F -->|ID token in memory| R
+  R -->|Session exchange| E[Express]
+  E -->|Verify via Admin SDK| F
+  E -->|HttpOnly cookie| R
+  R -->|Cookie and REST| E
+  E -->|Owner-scoped SQL| P[(PostgreSQL)]
+  P -->|Notifications| E
+  E -->|SSE signals| R
+  R -->|Encrypted records and pending operations| C[Account IndexedDB]
+```
+
+PostgreSQL is authoritative for account tasks. The browser holds decrypted
+working data in memory and persists encrypted records, including pending
+changes. A guest list stays separate even if its owner logs in. The browser
+can preview it without transmitting it to Express.
+
 ## Creating a task across tabs
 
 ```mermaid
@@ -29,7 +56,7 @@ flowchart TD
   D -->|Confirmed| F[Refresh server list and notify other devices]
   D -->|Network failure or 429| E
   E --> H[After reconnect or retry delay, check session and receipts]
-  H -->|Already committed| I[Remove local copy]
+  H -->|Already committed| I[Remove pending create from outbox]
   H -->|Outstanding| D
   F -->|If queued| I
 ```

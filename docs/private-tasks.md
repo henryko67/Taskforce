@@ -1,6 +1,7 @@
 # Private tasks and live updates
 
-Design goals · See [implemented behavior and limitations](authentication.md).
+See the [authentication guide](authentication.md) for the session protocol,
+storage details and limitations.
 
 ## What the user sees
 
@@ -11,7 +12,7 @@ Other browsers, profiles and devices remain signed in.
 
 A signed-in user sees a private account list shared across their authenticated
 devices. If this browser has local tasks, offer an optional import showing the
-destination account and item count. Signing in or registering alone must
+destination account and the tasks to be imported. Signing in or registering alone must
 never transmit local task data. Declining leaves the local list intact.
 
 ## Session choice
@@ -19,28 +20,18 @@ never transmit local task data. Declining leaves the local list intact.
 Use Firebase Authentication for sign-in and a revocable application session
 for Express. Serve the UI and API on one origin.
 
-| Option          | Tradeoff                                                                                                                                    |
-| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| localStorage    | Persists across restarts and is readable by same-origin scripts. Keep the theme here, never the login token or private tasks.               |
-| sessionStorage  | Also script-readable and scoped to one tab. Independent tabs complicate sign-in and logout.                                                 |
-| HttpOnly cookie | Shared by same-origin tabs, sent with same-origin EventSource and inaccessible to JavaScript. Requires CSRF protection and explicit expiry. |
+| Option          | Tradeoff                                                                                                                                         |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| localStorage    | Persists across restarts and is readable by same-origin scripts. Stores the theme and a pending logout marker. No login tokens or private tasks. |
+| sessionStorage  | Also script-readable and scoped to one tab. Independent tabs complicate sign-in and logout.                                                      |
+| HttpOnly cookie | Shared by same-origin tabs, sent with same-origin EventSource and inaccessible to JavaScript. Requires CSRF protection and explicit expiry.      |
 
-1. Forward sign-in through Express to Firebase Auth REST. Keep the web key
-   server-side. Exchange the short-lived ID token via POST /api/session.
-   Verify recent authentication, revocation and email with Firebase Admin.
-2. Resolve the UID to an internal owner UUID using a unique index. Issue a
-   random opaque session ID in a Secure, HttpOnly, SameSite=Lax, host-only
-   cookie with Path=/. Store only a digest on the server. Rotate on login
-   and account change. Keep the exchange token in memory only. Use __session if deployed behind Firebase Hosting.
-3. Apply origin checks and session-bound CSRF protection to all mutations,
-   including login, logout and imports. Reject unexpected content types.
-   Never put credentials in stream URLs. Return private responses with
-   Cache-Control: private, no-store. Do not cache task data in a service worker.
-4. Resolve sessions on protected calls and stream open. Reject expired or
-   revoked sessions. With Remember Me, persist the cookie for up to seven days. Otherwise use a session cookie with a 12-hour server maximum. Browser session restoration can preserve session cookies. Recheck
-   Firebase account status and revocation on a bounded schedule, including
-   on active streams. Local session revocation is immediate at the server.
-   A custom session will not inherit Firebase revocation automatically.
+The [Firebase SDK](../frontend/src/identity.ts) handles passwords. Express
+verifies a recent ID token, resolves the account and rotates the opaque cookie.
+See [the sign-in sequence](authentication.md#one-sign-in-from-start-to-finish)
+for cookie flags, lifetimes and CSRF. API responses use
+`Cache-Control: private, no-store`. EventSource uses the cookie, so no
+credentials appear in the stream URL.
 
 An opaque cookie costs a session lookup and expired-row cleanup. It supports
 per-device invalidation and live stream closure. A Firebase signed session
@@ -62,8 +53,17 @@ Explain that anyone using the same browser profile can open the local list.
 It survives ordinary restarts but has no cross-device backup. Clearing site
 data, eviction or ending private browsing may lose it. If durable storage is
 unavailable, clearly offer memory-only mode. Never silently upload as fallback.
-Keep account tasks exclusively in memory on the client. Do not copy them into
-local mode on logout or connection failure.
+Account records never become guest tasks, even during disconnection or logout.
+
+## Signed-in storage
+
+PostgreSQL owns confirmed tasks. IndexedDB stores an encrypted record per
+account and task, a separate encrypted revision and an encrypted outbox for
+new tasks. The task record combines the confirmed version with any pending
+edit or deletion and its synchronization state. Decrypted working copies
+live in browser memory during a session. Logout removes access through the
+application while retaining encrypted records for that account's next login.
+See [what encryption protects](authentication.md#what-encryption-protects).
 
 ## Ownership and explicit import
 
@@ -75,7 +75,7 @@ local mode on logout or connection failure.
   tasks. Quarantine legacy shared rows pending explicit ownership confirmation.
 - Give each local task a stable browser-generated source key. This is import
   metadata only. PostgreSQL generates every canonical task UUID and enforces
-  uniqueness. Never accept client-supplied database IDs or owner IDs.
+  uniqueness. Derive owner IDs from sessions and generate new IDs for imported tasks.
 
 ### Import protocol
 
@@ -85,12 +85,12 @@ local mode on logout or connection failure.
    the transaction before network I/O. A pending list cannot be displayed in guest
    mode, reimported by another account or restored from a stale tab.
 
-2. Send the snapshot to POST /api/tasks/import. Check session, CSRF, intended
-   destination, size limits and every field. Preserve title, priority and
-   completion. Allow identical titles. Use server creation timestamps.
+2. Send the snapshot to POST /api/tasks/import. Check the session,
+   CSRF token, size limits and every field. The session determines the
+   destination. Preserve title, priority and completion. Allow identical titles. Use server creation timestamps.
 3. In one PostgreSQL transaction write tasks, revision and durable receipts.
-   Enforce unique (owner_id, source_key) and (owner_id, batch_key) receipts
-   with request fingerprints. A matching retry returns the prior mapping.
+   Enforce unique (owner_id, source_key) and (owner_id, request_key) receipts
+   with request fingerprints. A matching retry returns the prior import count.
    Reject conflicting key reuse. Retain receipts independently of task deletion
    so a delayed retry cannot resurrect a deleted task.
 4. After the server confirms the complete batch, begin a new transaction and
@@ -100,11 +100,9 @@ local mode on logout or connection failure.
    success. Keep only server-side receipts. Never clear unrelated preferences.
 5. If the connection drops after commit, do not assume failure. Keep pending
    items hidden and reconcile the batch receipt on the next authenticated
-   visit by the same account. A confirmed commit triggers cleanup even if
-   the original HTTP response was lost. A confirmed rollback allows recovery.
-   If cleanup fails, report that it is incomplete and retry. Never silently
-   restore the list on logout. The browser cannot guarantee immediate local
-   erasure when it crashes or storage is unavailable. Pending IndexedDB data
+   visit by the same account. The client repeats the import with the same
+   request key and checks the count before cleanup. An unresolved failure
+   leaves the list frozen for retry. Pending IndexedDB data
    remains accessible to someone inspecting the browser profile until removal.
 
 Example: importing a local Buy milk into an account with Buy milk yields two
@@ -121,7 +119,7 @@ response. Disable repeat submission while pending and reuse a request key
 on retry. Persist the account-scoped key, payload fingerprint and result
 atomically with creation. Different intentional submissions get different
 keys even when the titles match. On ambiguous failures reconcile before
-offering another submission. Never retry across a session change.
+offering another submission. Recheck the session before resuming retries for the original owner.
 
 ## Live updates across devices
 
@@ -139,30 +137,24 @@ Firebase verifies identity. PostgreSQL remains authoritative for tasks.
    subscription. GET /api/tasks returns a consistent list and revision from
    one snapshot. Keep the array response and expose revision in a header.
    Coalesce bursts, ignore stale responses and retry when a newer revision
-   arrived during a fetch. Use an opaque session generation to prevent an
-   old tab acting as a newly signed-in account after cookie rotation.
+   arrived during a fetch. Check the current owner and session-bound CSRF
+   value before reconnecting and reject stream events for another owner.
 4. Refetch on reconnect, visibility restoration and network recovery.
-   LISTEN/NOTIFY has no durable replay. After listener failure, reconnect
-   and force a resync of attached clients. Periodically reconcile revisions
-   to recover silently missed changes. Concurrent same-field edits retain
-   the current last-write-wins behavior.
+   LISTEN/NOTIFY has no durable replay. A lost listener closes the streams,
+   triggering client reconnect and resync. Heartbeats also carry the current
+   revision. Divergent edits require [conflict resolution](task-behavior.md#conflict-resolution).
 
 ### Logout and privacy
 
 DELETE /api/session revokes only the current session and expires its cookie.
 Close streams by session ID, not owner ID. Do not revoke Firebase refresh
 tokens account-wide on normal logout. Task changes still fan out by owner.
-Support selective session revocation separately. Password changes and an
-explicit sign-out-everywhere action revoke all account sessions.
+Sign-out-everywhere deletes the current owner's application sessions.
+Password changes are detected on subsequent Firebase status checks.
 Check session validity inside write transactions before authorizing changes.
 
-Before awaiting logout, unmount task views, counts, search results, open
-dialogs and drafts. Clear private state in every affected tab, including
-any in-memory copy of previously imported tasks. Never hydrate a local list
-on logout. Explicitly opening guest mode after a successful migration starts
-empty. Only an unimported list can be reopened deliberately. Prevent a
-late fetch, queued save, SSE message, reload or history navigation from
-restoring old tasks. Require a new valid session for all account API access.
+Explicitly opening guest mode after a successful migration starts empty.
+Only an unimported list can be reopened deliberately.
 
 Immediately blank the initiating UI, discard drafts and in-memory task state,
 abort pending fetches and close EventSource. Broadcast a reset across local
@@ -185,10 +177,10 @@ use SMS or provision paid infrastructure. If quotas are reached, surface the
 limitation and stop. No automatic paid fallback. The following deployment
 comparisons are informational only.
 
-## Hosting decision
+## Hosting decision and alternatives
 
 - On the existing long-running Express process, use SSE with heartbeat,
-  proxy buffering disabled, bounded reconnect backoff and connection limits.
+  a no-buffering response hint, bounded reconnect backoff and connection limits.
   Confirm proxy streaming and account for HTTP/1.1 tab connection limits.
 - On request-duration billing, an idle stream may keep compute billable.
   Cloud Run can share an instance across streams but has request timeouts.
@@ -200,23 +192,14 @@ comparisons are informational only.
   payload but still incurs a request. This trades immediacy for simplicity.
 - For near-instant updates without persistent Express requests, evaluate
   Firebase Realtime Database as a per-user revision channel. This adds a
-  second service, Firebase client auth or a token bridge, access rules and
+  second service, longer-lived Firebase access or a token bridge, access rules and
   reliable delivery from SQL. Budget bandwidth and connection overhead.
 
-## Delivery and verification
+## Verification
 
-1. Conductor and backend define the session, local import, event and error
-   contracts. Add ordered migrations and test upgrades from the shared schema.
-2. Backend enforces ownership and transactional transfer. Frontend implements
-   sign-in, import confirmation and session resets. Use the Firebase emulator.
-3. Add streaming and reconnect reconciliation. Select a deployment transport
-   after measuring expected active minutes, concurrent clients and costs.
-4. Verify Alice and Bob cannot access each other's tasks or events. Cover
-   concurrent imports, duplicate titles, lost responses, stale requests,
-   expired cookies and logout across tabs while a second device stays signed in, local-only guest writes with zero task traffic, server-first UI and lost acknowledgements. Use two independent browser
-   contexts for separate devices. Exercise missed events and listener restarts.
-5. Before deployment, measure change visibility and logout delay, inspect
-   private response caching and document local storage limitations and recovery.
+The [test guide](../README.md#verification) lists the suites. Use separate
+browser contexts for independent devices. Check the [security roadmap](security-roadmap.md)
+before changing the deployment model.
 
 ### Required privacy regression
 

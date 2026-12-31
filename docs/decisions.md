@@ -59,6 +59,8 @@ cluster keeps the suite independent of developer data.
 
 ## ADR-006 · Partial edits · Accepted 2026-12-30
 
+**Partially superseded.** ADR-014 supersedes the last-write-wins policy. Partial PATCH remains supported.
+
 The owner added title and priority editing. PATCH accepts only the fields
 being changed so a completion click cannot overwrite a concurrent rename.
 Validate every supplied value before one parameterized update. This keeps
@@ -86,6 +88,8 @@ replicas, compare queue wait, tail latency and database capacity using the
 
 ## ADR-009 · Server-side Firebase exchange and private sessions · 2026-12-31
 
+**Partially superseded.** ADR-016 supersedes the password proxy. The opaque session design remains in force.
+
 Keep the Firebase web key out of browser bundles by calling the Auth REST
 API through Express. This means Express handles passwords in transit. Never
 record request bodies. Short-lived Firebase tokens establish revocable
@@ -109,6 +113,8 @@ client stays occupied while streams exist. Refetch on reconnect because
 notifications are not durable. Keep hosting local to avoid duration billing.
 
 ## ADR-012 · Recover interrupted task creation · 2026-12-31
+
+**Partially superseded.** ADR-014 extends the original creation-only storage scope. The outbox remains in use.
 
 A signed-in tab tries the server first. A lost response leaves the result
 uncertain, so preserving the original request UUID matters more than matching
@@ -145,6 +151,8 @@ IP limiter can require a longer wait. Bulk guest import retains its own
 five-batch window because each request can contain hundreds of tasks.
 
 ## ADR-014 · Optimistic edits with explicit conflict resolution
+
+**Partially superseded.** ADR-015 supersedes the single-record layout. Version checks and conflict review remain in force.
 
 Extending offline creation to edits requires retaining a confirmed snapshot.
 This supersedes the creation-only cache described in ADR-012. Use one integer
@@ -183,3 +191,26 @@ avoids repeating decryption when the nonce and ciphertext match exactly.
 Migration is deferred until the correct account key is available. If decryption
 or the write transaction fails, retain the old snapshot. Automatic deletion
 would risk losing unsynced edits. The server list remains available for reading.
+
+## ADR-016 · Firebase password authentication in the browser · Accepted 2027-01-01
+
+ADR-009 routed passwords through Express to hide the Firebase web key.
+That key is public project configuration. Keeping the proxy would retain
+another place where credentials could appear in logs or error reports.
+Calling the provider REST API directly would also remove that exposure but
+leave the application maintaining provider-specific authentication requests.
+
+Use the [official client SDK](../frontend/src/identity.ts) with in-memory
+persistence and SDK sign-out after each operation. Replace POST /api/identity
+with GET /api/identity for public configuration. The browser submits a verified
+user's ID token to the existing session endpoint. Express still checks it
+independently. Firebase persistence would complicate per-device logout and
+give the browser a second way to restore identity.
+
+The SDK adds browser code and requires one additional connection origin for
+the selected environment. Password attempts go directly to Firebase, outside
+Express rate limits. The session exchange keeps its own limiter and CSRF
+checks. The [browser suite](../tests/verification.test.ts) exercises the
+[sign-in flow](authentication.md#one-sign-in-from-start-to-finish) against
+the emulator. Revisit this boundary if a new identity provider or long-lived
+Firebase access becomes necessary.
