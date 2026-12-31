@@ -77,7 +77,9 @@ npm run check
 ```
 
 Each Vitest suite starts a disposable PostgreSQL cluster independent of your
-normal data. The suites cover the following behaviors.
+normal data. Test files run sequentially to avoid competing for the same
+local database port during startup. Individual tests still exercise concurrent
+requests and multiple browser tabs and devices. The suites cover the following behaviors.
 
 - [Creation and writes](tests/create.test.ts) checks browser submission against
   the saved SQL row, input validation, atomic edits and deletion by ID.

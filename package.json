@@ -15,7 +15,7 @@
     "format:check": "prettier --check .",
     "test": "vite build frontend && npm run test:emulator",
     "check": "npm run format:check && npm run lint && npm run typecheck && npm run openapi && npm run build && npm test",
-    "test:emulator": "firebase emulators:exec --project demo-taskforce --only auth \"vitest run --reporter=verbose\"",
+    "test:emulator": "firebase emulators:exec --project demo-taskforce --only auth \"vitest run --no-file-parallelism --reporter=verbose\"",
     "openapi": "node --input-type=module -e \"import SwaggerParser from '@apidevtools/swagger-parser'; await SwaggerParser.validate('backend/openapi.yaml')\"",
     "demo:verify": "tsx scripts/verify-demo.ts",
     "test:hosted": "node --env-file=.env --import tsx scripts/check-hosted.ts"
