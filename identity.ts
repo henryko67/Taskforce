@@ -21,11 +21,11 @@ export function configureIdentity() {
   const projectId = emulator ? 'demo-taskforce' : required('FIREBASE_PROJECT_ID');
   if (!emulator && projectId.startsWith('demo-'))
     throw new Error('Use npm run dev for demo projects.');
-  if (!emulator) required('FIREBASE_WEB_API_KEY');
+  const apiKey = emulator ? 'demo-key' : required('FIREBASE_WEB_API_KEY');
   const app = getApps()[0] ?? initializeApp({ projectId });
   if (app.options.projectId !== projectId)
     throw new Error('Cannot change Firebase project during runtime.');
-  return { projectId, emulatorUrl: emulator ? 'http://' + emulator : null };
+  return { apiKey, projectId, emulatorUrl: emulator ? 'http://' + emulator : null };
 }
 
 // A UID is meaningful only within its issuing project. Never accept test

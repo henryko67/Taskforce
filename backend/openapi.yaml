@@ -9,90 +9,33 @@ info:
     responses are never cached.
 paths:
   /api/identity:
-    post:
-      operationId: identity
-      summary: Register, sign in, resend verification or request a password reset
-      description: Registration sends the first email. Login never resends automatically. Use resend with the same credentials only after the user requests it.
+    get:
+      operationId: getIdentityConfig
+      summary: Public Firebase client settings
+      description: Use the Firebase client SDK directly for password operations. Exchange only a verified ID token at POST /api/session.
       security: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              oneOf:
-                - type: object
-                  additionalProperties: false
-                  required:
-                    - intent
-                    - email
-                    - password
-                  properties:
-                    intent:
-                      type: string
-                      enum:
-                        - login
-                        - register
-                        - resend
-                    email:
-                      type: string
-                      format: email
-                    password:
-                      type: string
-                      format: password
-                      writeOnly: true
-                - type: object
-                  additionalProperties: false
-                  required:
-                    - intent
-                    - email
-                  properties:
-                    intent:
-                      type: string
-                      enum:
-                        - reset
-                    email:
-                      type: string
-                      format: email
       responses:
         '200':
-          description: Verified login returns an ID token. Registration, resend and reset return a null token.
+          description: Public configuration. The emulator URL is null for live Firebase.
           content:
             application/json:
               schema:
                 type: object
                 additionalProperties: false
-                required:
-                  - idToken
+                required: [apiKey, projectId, emulatorUrl]
                 properties:
-                  idToken:
+                  apiKey:
+                    type: string
+                  projectId:
+                    type: string
+                  emulatorUrl:
                     type: string
                     nullable: true
-        '400':
-          $ref: '#/components/responses/Invalid'
-        '403':
-          description: Invalid origin or CSRF token (FORBIDDEN), or valid credentials but email verification pending (EMAIL_NOT_VERIFIED).
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-              example:
-                code: EMAIL_NOT_VERIFIED
-                message: Verify your email before signing in.
-        '415':
-          $ref: '#/components/responses/Media'
+                    pattern: '^http://127[.]0[.]0[.]1:909[89]$'
         '429':
           $ref: '#/components/responses/Limited'
         '500':
           $ref: '#/components/responses/Failure'
-        '503':
-          description: Identity provider unavailable
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-      parameters:
-        - $ref: '#/components/parameters/Csrf'
-        - $ref: '#/components/parameters/Origin'
   /api/session:
     get:
       operationId: getSession

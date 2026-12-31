@@ -10,6 +10,7 @@ import EmbeddedPostgres from 'embedded-postgres';
 import pg from 'pg';
 import express from 'express';
 import { createApp } from './backend/app.js';
+import { handleError } from './backend/http.js';
 import { migrate } from './backend/migrate.js';
 
 const host = '127.0.0.1';
@@ -68,36 +69,45 @@ export async function launch({
         authMethod: 'scram-sha-256',
         initdbFlags: ['--encoding=UTF8', '--locale=C'],
         postgresFlags: ['-h', host, '-k', ''],
+        onError: () => console.error('Embedded database connection failed.'),
         onLog: (msg) => {
-          if (/FATAL|ERROR|PANIC/.test(msg)) console.error(msg);
+          if (/FATAL|ERROR|PANIC/.test(msg)) console.error('Embedded database reported an error.');
         },
       });
       if (!existsSync(resolve(databaseDir, 'PG_VERSION'))) await db.initialise();
       await db.start();
       pool = new pg.Pool(config);
     }
-    pool.on('error', (err) => console.error('Idle database connection failed', err.message));
+    pool.on('error', () => console.error('Idle database connection failed'));
     await bindProject(pool, config.projectId);
     await migrate(pool);
-    app = createApp(pool);
+    app = createApp(pool, config);
     const outer = express();
     outer.disable('x-powered-by');
-    outer.use(
+    outer.use((req, res, next) =>
       helmet({
         strictTransportSecurity: false,
         contentSecurityPolicy: {
           directives: {
             defaultSrc: ["'self'"],
             scriptSrc: ["'self'"],
-            styleSrc: ["'self'", "'unsafe-inline'"],
-            connectSrc: ["'self'"],
+            // Swagger embeds CSS and the runner SVG contains theme styles.
+            styleSrc: [
+              "'self'",
+              ...(req.path.startsWith('/docs/') || req.path.endsWith('.svg')
+                ? ["'unsafe-inline'"]
+                : []),
+            ],
+            baseUri: ["'none'"],
+            formAction: ["'self'"],
+            connectSrc: ["'self'", config.emulatorUrl ?? 'https://identitytoolkit.googleapis.com'],
             imgSrc: ["'self'", 'data:'],
             frameAncestors: ["'none'"],
             objectSrc: ["'none'"],
             upgradeInsecureRequests: null,
           },
         },
-      }),
+      })(req, res, next),
     );
     if (config.emulatorUrl) {
       outer.get(['/', '/index.html'], async (_req, res) => {
@@ -110,9 +120,15 @@ export async function launch({
     }
     outer.use(app);
     app.use(express.static(resolve('frontend/dist')));
+    outer.use(handleError);
     server = outer.listen(port, host);
     await once(server, 'listening');
-    return { url: 'http://' + host + ':' + (server.address() as AddressInfo).port, pool, close };
+    return {
+      boundAddress: (server.address() as AddressInfo).address,
+      url: 'http://' + host + ':' + (server.address() as AddressInfo).port,
+      pool,
+      close,
+    };
   } catch (err) {
     await close();
     throw err;

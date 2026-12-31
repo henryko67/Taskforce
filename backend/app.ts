@@ -1,4 +1,3 @@
-import { identity } from './identity.js';
 import { resolve } from 'node:path';
 import express, { type Express } from 'express';
 import type { Pool } from 'pg';
@@ -8,7 +7,14 @@ import { handleError, limit, HttpError } from './http.js';
 import { sessions, requireSession } from './session.js';
 import { tasks } from './tasks.js';
 
-export function createApp(pool: Pool): Express {
+export function createApp(
+  pool: Pool,
+  {
+    apiKey,
+    projectId,
+    emulatorUrl,
+  }: { apiKey: string; projectId: string; emulatorUrl: string | null },
+): Express {
   const app = express();
   app.disable('etag');
   app.get('/openapi.yaml', (_req, res) => {
@@ -33,9 +39,11 @@ export function createApp(pool: Pool): Express {
       next();
     },
     limit(600),
-    express.json({ limit: '1mb' }),
   );
-  app.post('/api/identity', limit(20), identity);
+  // Allowlist only public SDK settings. Retired password requests bypass the body parser.
+  app.get('/api/identity', (_req, res) => res.json({ apiKey, projectId, emulatorUrl }));
+  app.post('/api/identity', (_req, res) => res.sendStatus(404));
+  app.use('/api', express.json({ limit: '1mb' }));
   sessions(app, pool);
   app.use(['/api/tasks', '/api/events'], requireSession(pool));
   tasks(app, pool);

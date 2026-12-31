@@ -20,13 +20,23 @@ const app = await launch({
   directory: process.env.FIREBASE_AUTH_EMULATOR_HOST ? '.data/demo' : '.data',
   connectionString: process.env.DATABASE_URL,
   port: Number(process.env.PORT ?? 3100),
+}).catch(() => {
+  // Driver failures can include connection details, SQL and parameter values.
+  throw new Error(
+    'Taskforce startup failed. Check the local port, database and Firebase project settings.',
+  );
 });
 console.log('Taskforce', app.url, 'OpenAPI', app.url + '/docs/');
 let stopping = false;
 async function shutdown() {
   if (stopping) return;
   stopping = true;
-  await app.close();
+  try {
+    await app.close();
+  } catch {
+    console.error('Taskforce shutdown failed.');
+    process.exitCode = 1;
+  }
 }
 process.on('SIGTERM', shutdown);
 process.on('SIGINT', shutdown);
