@@ -1,3 +1,4 @@
+import { taskLimit } from './task-limit.js';
 import type { Express, Request } from 'express';
 import type { Pool, PoolClient } from 'pg';
 import { transaction } from './db.js';
@@ -164,11 +165,11 @@ export function tasks(app: Express, pool: Pool) {
     res.set('X-Revision', snapshot.revision).json(snapshot.rows);
   });
 
-  app.post('/api/tasks', async (req, res) => {
+  app.post('/api/tasks', taskLimit(pool, 'create'), async (req, res) => {
     const task = await save(pool, req, res.locals.ownerId, false);
     res.status(201).json(task);
   });
-  app.post('/api/tasks/import', async (req, res) => {
+  app.post('/api/tasks/import', taskLimit(pool, 'import'), async (req, res) => {
     res.json(await save(pool, req, res.locals.ownerId, true));
   });
   app.param('id', (_req, _res, next, id: string) => {
