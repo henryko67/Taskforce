@@ -294,3 +294,37 @@ test('pre-versioning creation receipts still replay the original result after an
   await client(session, key).post(tasks).send(draft).expect(201, first.body);
   await client(session).get(tasks).expect(200, [edited.body]);
 });
+
+test('only the owner can reconcile a committed restore even after another deletion', async () => {
+  const owner = await login(app.url);
+  const other = await login(app.url);
+  const key = randomUUID();
+  const batch = { tasks: [{ ...draft, completed: true, sourceKey: key }] };
+  const restore = () => client(owner, key).post(imports).send(batch).expect(200, { imported: 1 });
+  const reconcile = (session: Session) =>
+    client(session)
+      .get(tasks)
+      .set('X-Pending-Keys', key)
+      .set('X-Restore-Keys', [randomUUID(), key].join(','))
+      .expect(200);
+
+  expect((await reconcile(owner)).headers['x-restored-keys']).toBeUndefined();
+  await restore();
+  const saved = await reconcile(owner);
+  expect(saved.headers['x-restored-keys']).toBe(key);
+  expect(saved.headers['x-confirmed-keys']).toBeUndefined();
+  expect(saved.body).toHaveLength(1);
+  expect(saved.body[0]).toMatchObject({ ...draft, completed: true, version: 1 });
+  expect((await reconcile(other)).headers['x-restored-keys']).toBeUndefined();
+
+  await client(owner)
+    .delete(tasks + '/' + saved.body[0].id)
+    .set('If-Match', '"1"')
+    .expect(204);
+  await restore();
+  const deleted = await reconcile(owner);
+  expect(deleted.headers['x-restored-keys']).toBe(key);
+  expect(deleted.body).toEqual([]);
+  await client(owner).get(tasks).set('X-Restore-Keys', 'invalid').expect(400);
+  await client(owner).get(tasks).set('X-Restore-Keys', Array(101).fill(key).join(',')).expect(400);
+});

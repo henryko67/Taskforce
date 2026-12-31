@@ -156,11 +156,17 @@ function requiredVersion(req: Request): number {
   return Number(match[1]);
 }
 
+function reconciliationKeys(req: Request, header: string): string[] {
+  const keys = req.get(header)?.split(',') ?? [];
+  if (keys.length > 100 || keys.some((key) => !uuid.test(key)))
+    invalid('Invalid ' + header + ' request keys.');
+  return keys;
+}
+
 export function tasks(app: Express, pool: Pool) {
   app.get('/api/tasks', async (req, res) => {
-    const keys = req.get('X-Pending-Keys')?.split(',') ?? [];
-    if (keys.length > 100 || keys.some((key) => !uuid.test(key)))
-      invalid('Invalid pending request keys.');
+    const keys = reconciliationKeys(req, 'X-Pending-Keys');
+    const restoreKeys = reconciliationKeys(req, 'X-Restore-Keys');
     const snapshot = await transaction(pool, async (client) => {
       await client.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
       const {
@@ -185,9 +191,22 @@ export function tasks(app: Express, pool: Pool) {
             )
           ).rows.map((row) => row.request_key)
         : [];
-      return { revision: owner.revision, rows: result.rows, confirmed };
+      // A restore uses the same UUID for its source and single-item import.
+      // Neither receipt depends on the restored task still being present.
+      const restored = restoreKeys.length
+        ? (
+            await client.query<{ source_key: string }>(
+              `SELECT s.source_key FROM sources s
+               JOIN receipts r ON r.owner_id=s.owner_id AND r.request_key=s.source_key
+               WHERE s.owner_id=$1 AND s.source_key=ANY($2::uuid[]) AND r.result->>'imported'='1'`,
+              [res.locals.ownerId, restoreKeys],
+            )
+          ).rows.map((row) => row.source_key)
+        : [];
+      return { revision: owner.revision, rows: result.rows, confirmed, restored };
     });
     if (snapshot.confirmed.length) res.set('X-Confirmed-Keys', snapshot.confirmed.join(','));
+    if (snapshot.restored.length) res.set('X-Restored-Keys', snapshot.restored.join(','));
     res.set('X-Revision', snapshot.revision).json(snapshot.rows);
   });
 
