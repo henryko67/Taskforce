@@ -54,6 +54,12 @@ paid cloud database or SMS service is required.
 
 ## Logout and live updates
 
+After a successful session exchange, the signing-in tab broadcasts only the word
+`login`. Each sibling tab checks `GET /api/session` with its shared HttpOnly cookie
+before opening the account. Restoring a session never rebroadcasts the event.
+Logout uses a separate `reset` signal to hide tasks immediately, even while
+the server is still processing the sign-out. A pending logout takes priority.
+
 A normal logout revokes the current session only. Sign out everywhere revokes
 every session for the same owner. React aborts requests, clears the task UI
 and signals sibling tabs via BroadcastChannel. A database trigger tells Express

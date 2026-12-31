@@ -120,7 +120,7 @@ test('explicit transfer clears both tabs and normal logout leaves another browse
   await rows(tab).waitFor();
   await input(tab).fill('Unsubmitted draft');
   await enterAccount(user);
-  await rows(tab).waitFor({ state: 'hidden' });
+  await button(tab, 'Import tasks').waitFor();
   const before = await client(device).get('/api/tasks').expect(200);
   expect(before.body).toHaveLength(1);
   await button(page, 'Import tasks').click();
@@ -132,7 +132,6 @@ test('explicit transfer clears both tabs and normal logout leaves another browse
   expect(saved.body).toHaveLength(2);
   expect(saved.body[0].id).not.toBe(saved.body[1].id);
 
-  await tab.reload();
   await rows(tab).nth(1).waitFor();
   expect(await input(tab).inputValue()).toBe('');
   await page.goto(app.url + '/?signedIn');
@@ -258,3 +257,67 @@ test('a changed local snapshot requires review before import', async () => {
   await page.getByRole('checkbox', { name: 'Revised task' }).waitFor();
   expect(sent).toBe(1);
 }, 30000);
+
+test('sign-in opens the private list in an already open sign-in tab without reloading', async () => {
+  const user = await account();
+  const device = await login(app.url, user);
+  await client(device).post('/api/tasks').send({ title, priority: 'high' }).expect(201);
+  const tab = await page.context().newPage();
+  await tab.goto(app.url);
+  await button(tab, guest).waitFor();
+  let navigated = false;
+  tab.on('framenavigated', () => {
+    navigated = true;
+  });
+  await page.getByLabel('Email', { exact: true }).fill(user.email);
+  await page.getByLabel('Password', { exact: true }).fill(user.password);
+  await button(page, 'Sign in').click();
+  await rows(page).waitFor();
+  await rows(tab).waitFor({ timeout: 3000 });
+  expect(navigated).toBe(false);
+  await button(tab, 'Sign out').click();
+  await button(page, guest).waitFor();
+  await button(tab, guest).waitFor();
+  expect(await rows(page).count()).toBe(0);
+}, 15000);
+
+test('logout cancels a sibling session restore before private tasks can appear', async () => {
+  const user = await account();
+  const tab = await page.context().newPage();
+  await tab.goto(app.url);
+  await button(tab, guest).waitFor();
+  let ready!: () => void;
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => {
+    ready = resolve;
+  });
+  const released = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const canceled = tab.waitForEvent(
+    'requestfailed',
+    (req) => req.url() === app.url + '/api/session',
+  );
+  await tab.route('**/api/session', async (route) => {
+    const response = await route.fetch();
+    ready();
+    await released;
+    await route.fulfill({ response });
+  });
+  try {
+    await page.getByLabel('Email', { exact: true }).fill(user.email);
+    await page.getByLabel('Password', { exact: true }).fill(user.password);
+    await button(page, 'Sign in').click();
+    await button(page, 'Sign out').waitFor();
+    await held;
+    await button(page, 'Sign out').click();
+    await button(page, guest).waitFor();
+    await button(tab, guest).waitFor();
+  } finally {
+    release();
+  }
+  await canceled;
+  await tab.unrouteAll({ behavior: 'wait' });
+  expect(await button(tab, 'Sign out').count()).toBe(0);
+  expect(await input(tab).count()).toBe(0);
+}, 15000);

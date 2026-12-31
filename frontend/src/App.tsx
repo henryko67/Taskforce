@@ -623,7 +623,9 @@ export function App() {
   }
   useEffect(() => {
     const unlisten = listen((type) => {
-      if (type === 'reset' && !pending.current) close();
+      if (pending.current) return;
+      if (type === 'login') void restore();
+      if (type === 'reset') close();
     });
     function hide() {
       clear();
@@ -671,7 +673,7 @@ export function App() {
         <Access
           signal={controller.current.signal}
           enter={(account) => {
-            broadcast('reset');
+            broadcast('login');
             open(account);
           }}
           close={close}

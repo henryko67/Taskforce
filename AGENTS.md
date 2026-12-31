@@ -35,3 +35,14 @@ Follow the [architecture](docs/architecture.md) and [decision log](docs/decision
 Use PostgreSQL and strict TypeScript. Treat [task behavior](docs/task-behavior.md)
 as the agreed task rules. Record important choices and their tradeoffs.
 The conductor must run the full pre-push gate on the exact outgoing commit.
+
+## Independent review
+
+The conductor assigns an idle agent that did not author the change as reviewer.
+Provide a local PR summary with the base commit, checkout, intended behavior,
+tradeoffs and test results. The reviewer reads the diff and relevant surrounding
+code without editing it, checking correctness, privacy, regressions and missing
+tests. Return APPROVE with rationale or REQUEST CHANGES with specific findings.
+The conductor resolves blockers and requests another review of any revised code.
+Record the review outcome and checks in the handoff. Local agent approval
+does not authorize a push or count as a GitHub review.

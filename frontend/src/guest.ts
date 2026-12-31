@@ -18,7 +18,7 @@ function database() {
   });
 }
 const channel = new BroadcastChannel('taskforce-lists');
-export function broadcast(type: 'reset' | 'local' | 'freeze') {
+export function broadcast(type: 'login' | 'reset' | 'local' | 'freeze') {
   channel.postMessage(type);
 }
 export function listen(callback: (type: unknown) => void) {
