@@ -146,6 +146,9 @@ async function save(pool: Pool, req: Request, id: string, batch: boolean) {
 
 export function tasks(app: Express, pool: Pool) {
   app.get('/api/tasks', async (req, res) => {
+    const keys = req.get('X-Pending-Keys')?.split(',') ?? [];
+    if (keys.length > 100 || keys.some((key) => !uuid.test(key)))
+      invalid('Invalid pending request keys.');
     const snapshot = await transaction(pool, async (client) => {
       await client.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
       const {
@@ -160,8 +163,19 @@ export function tasks(app: Express, pool: Pool) {
         'SELECT ' + columns + ' FROM tasks WHERE owner_id=$1 ORDER BY created_at DESC,id DESC',
         [res.locals.ownerId],
       );
-      return { revision: owner.revision, rows: result.rows };
+      // A lost POST response can be acknowledged by the same snapshot as the
+      // task list. A deleted task still has a receipt and must not be recreated.
+      const confirmed = keys.length
+        ? (
+            await client.query<{ request_key: string }>(
+              `SELECT request_key FROM receipts WHERE owner_id=$1 AND request_key=ANY($2::uuid[]) AND result ? 'id'`,
+              [res.locals.ownerId, keys],
+            )
+          ).rows.map((row) => row.request_key)
+        : [];
+      return { revision: owner.revision, rows: result.rows, confirmed };
     });
+    if (snapshot.confirmed.length) res.set('X-Confirmed-Keys', snapshot.confirmed.join(','));
     res.set('X-Revision', snapshot.revision).json(snapshot.rows);
   });
 

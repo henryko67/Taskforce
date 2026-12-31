@@ -11,7 +11,10 @@ import {
 import { authenticate, type Intent } from './identity.js';
 import runner from './runner.svg';
 
-export type Account = { user: { id: string; email: string }; csrf: string };
+export type Account = {
+  user: { id: string; email: string; outboxKey: string; sessionTag: string };
+  csrf: string;
+};
 export function message(error: unknown) {
   return error instanceof Error ? error.message : 'Unable to complete this action.';
 }

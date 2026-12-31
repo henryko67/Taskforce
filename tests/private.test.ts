@@ -255,3 +255,22 @@ test('invalid tokens cannot create sessions and config is not published', async 
   expect(response.status).toBe(401);
   expect(response.body.code).toBe('UNAUTHORIZED');
 });
+
+test('receipt reconciliation is bounded, owner-scoped and survives deletion', async () => {
+  const owner = await login(app.url);
+  const other = await login(app.url);
+  const key = randomUUID();
+  const created = await client(owner, key).post(tasks).send(draft).expect(201);
+  await client(owner)
+    .delete(tasks + '/' + created.body.id)
+    .expect(204);
+  const check = await client(owner)
+    .get(tasks)
+    .set('X-Pending-Keys', [key, randomUUID()].join(','))
+    .expect(200, []);
+  expect(check.headers['x-confirmed-keys']).toBe(key);
+  const foreign = await client(other).get(tasks).set('X-Pending-Keys', key).expect(200, []);
+  expect(foreign.headers['x-confirmed-keys']).toBeUndefined();
+  await client(owner).get(tasks).set('X-Pending-Keys', 'invalid').expect(400);
+  await client(owner).get(tasks).set('X-Pending-Keys', Array(101).fill(key).join(',')).expect(400);
+});

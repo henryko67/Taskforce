@@ -563,12 +563,27 @@ function Tasks({ store, account, temporary, signal, exit, expired }: Workspace) 
                     </label>
                     <Priority value={task.priority} />
 
-                    <Actions
-                      task={task}
-                      busy={busy || !!task.pending}
-                      remove={() => update(task, true)}
-                      editTask={(changes) => write({ kind: 'patch', id: task.id, changes })}
-                    />
+                    {task.syncError && store.discard ? (
+                      <button
+                        disabled={busy}
+                        onClick={() => {
+                          if (window.confirm('Discard this unsynced local copy?'))
+                            void run(async () => {
+                              await store.discard?.(task.id);
+                              await load();
+                            });
+                        }}
+                      >
+                        Discard
+                      </button>
+                    ) : (
+                      <Actions
+                        task={task}
+                        busy={busy || !!task.pending}
+                        remove={() => update(task, true)}
+                        editTask={(changes) => write({ kind: 'patch', id: task.id, changes })}
+                      />
+                    )}
                   </li>
                 ))}
               </ul>
@@ -587,10 +602,20 @@ function Tasks({ store, account, temporary, signal, exit, expired }: Workspace) 
 
 type Screen =
   { kind: 'loading' | 'access' | 'leaving' | 'failed' } | { kind: 'tasks'; workspace: Workspace };
+// Persist only a revocation request, never credentials or account details.
+// A reopened tab must finish sign-out before restoring or draining the queue.
+const fenceKey = 'taskforce-signout';
+function signoutFence() {
+  try {
+    return localStorage.getItem(fenceKey);
+  } catch {
+    return null;
+  }
+}
 export function App() {
   const [screen, setScreen] = useState<Screen>({ kind: 'loading' });
   const controller = useRef(new AbortController());
-  const pending = useRef<{ csrf: string; all: boolean } | null>(null);
+  const pending = useRef<{ csrf?: string; all: boolean; marker: string } | null>(null);
   function clear() {
     controller.current.abort();
     controller.current = new AbortController();
@@ -615,7 +640,13 @@ export function App() {
         expired,
         exit: (all = false) => {
           if (signal.aborted) return;
-          pending.current = { csrf: account.csrf, all };
+          const marker = (all ? 'all:' : 'one:') + account.user.sessionTag;
+          try {
+            localStorage.setItem(fenceKey, marker);
+          } catch {
+            /* In-memory logout still works when storage is blocked. */
+          }
+          pending.current = { csrf: account.csrf, all, marker };
           void logout();
         },
       },
@@ -626,9 +657,24 @@ export function App() {
     if (!target) return;
     clear();
     setScreen({ kind: 'leaving' });
-    broadcast('reset');
     try {
-      await request(target.all ? 'session/all' : 'session', 'DELETE', target.csrf);
+      if (!target.csrf) {
+        const current = await session(controller.current.signal);
+        if (pending.current !== target) return;
+        if (current.user && target.marker.split(':')[1] !== current.user.sessionTag) {
+          // A sibling signed in with a new cookie. Never apply an old
+          // sign-out-everywhere request to this session.
+          if (signoutFence() === target.marker) localStorage.removeItem(fenceKey);
+          pending.current = null;
+          open({ user: current.user, csrf: current.csrf });
+          return;
+        }
+        if (current.user && signoutFence() === target.marker) target.csrf = current.csrf;
+      }
+      if (target.csrf) {
+        broadcast('reset');
+        await request(target.all ? 'session/all' : 'session', 'DELETE', target.csrf);
+      }
     } catch (err) {
       if (!(err instanceof ApiError && err.status === 401)) {
         if (pending.current === target) setScreen({ kind: 'failed' });
@@ -636,11 +682,18 @@ export function App() {
       }
     }
     if (pending.current === target) {
+      if (signoutFence() === target.marker) localStorage.removeItem(fenceKey);
       pending.current = null;
       close();
     }
   }
   async function restore() {
+    const marker = signoutFence();
+    if (marker) {
+      pending.current = { marker, all: marker.startsWith('all:') };
+      await logout();
+      return;
+    }
     clear();
     const signal = controller.current.signal;
     setScreen({ kind: 'loading' });
@@ -671,6 +724,7 @@ export function App() {
     }
     function retry() {
       if (pending.current) void logout();
+      else if (signoutFence()) void restore();
     }
     window.addEventListener('pagehide', hide);
     window.addEventListener('pageshow', show);

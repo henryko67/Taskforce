@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { chromium, type Browser, type Page } from 'playwright';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from 'vitest';
 import { launch } from '../runtime.js';
-import { account, authenticate, login } from './auth.js';
+import { account, authenticate, client, login } from './auth.js';
 
 let app: Awaited<ReturnType<typeof launch>>;
 let directory: string;
@@ -339,4 +339,50 @@ test('a corrupt queued task can be discarded without blocking a healthy create',
   expect(confirmed).toBe(true);
   await synced(owner, page);
   expect(await button('Discard').count()).toBe(0);
+}, 30000);
+
+test('a transport failure before commit queues the submission and retries without an online event', async () => {
+  const owner = await openAccount();
+  const keys: string[] = [];
+  await page.route('**/api/tasks', (route) => {
+    const req = route.request();
+    if (req.method() !== 'POST') return route.continue();
+    keys.push(req.headers()['idempotency-key']);
+    return keys.length === 1 ? route.abort('connectionreset') : route.continue();
+  });
+  await add();
+  await marker().waitFor();
+  await synced(owner, page);
+  expect(keys.length).toBeGreaterThan(1);
+  expect(keys[0]).toBeTruthy();
+  expect(new Set(keys).size).toBe(1);
+}, 30000);
+
+test('an abandoned sign-out everywhere never revokes a newer session or its other devices', async () => {
+  await openAccount();
+  const context = page.context();
+  const sibling = await context.newPage();
+  await sibling.goto(app.url);
+  await sibling.getByText('No tasks yet', { exact: true }).waitFor();
+  await page.route('**/api/session/all', (route) =>
+    route.fulfill({ status: 503, json: { code: 'UNAVAILABLE' } }),
+  );
+  await button('Sign out everywhere').click();
+  await button('Retry sign out').waitFor();
+  await button('Continue as guest', sibling).waitFor();
+  await page.close();
+  page = sibling;
+  const next = await account();
+  const independent = await login(app.url, next);
+  await page.getByLabel('Email', { exact: true }).fill(next.email);
+  await page.getByLabel('Password', { exact: true }).fill(next.password);
+  await button('Sign in').click();
+  await button('Sign out').waitFor();
+  const reopened = await context.newPage();
+  await reopened.goto(app.url);
+  await button('Sign out', reopened).waitFor();
+  const current = await reopened.request.get(app.url + '/api/session');
+  expect((await current.json()).user?.id).toBe(independent.owner);
+  await client(independent).get('/api/tasks').expect(200);
+  expect(await button('Sign out', page).isVisible()).toBe(true);
 }, 30000);

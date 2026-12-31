@@ -8,6 +8,7 @@ import { hash, HttpError, invalid, limit, validBody } from './http.js';
 type Session = {
   id: string;
   uid: string;
+  outbox_key: string;
   email: string;
   auth_time: string;
   stale: boolean;
@@ -32,7 +33,7 @@ export async function lookup(pool: Pool, key: string): Promise<Session | undefin
   const {
     rows: [session],
   } = await pool.query<Session>(
-    `SELECT o.id, o.uid, o.email, o.revision, s.auth_time,
+    `SELECT o.id, o.uid, o.outbox_key, o.email, o.revision, s.auth_time,
             s.checked_at < now() - interval '1 minute' AS stale
      FROM sessions s JOIN owners o ON s.owner_id=o.id
      WHERE s.digest=$1 AND s.expires_at > now()`,
@@ -81,8 +82,15 @@ export function requireSession(pool: Pool): RequestHandler {
   };
 }
 
-function reply(res: Response, value: string, user?: { id: string; email: string }) {
-  res.json({ user: user ? { id: user.id, email: user.email } : null, csrf: csrf(value) });
+function reply(
+  res: Response,
+  value: string,
+  user?: { id: string; email: string; outbox_key: string },
+) {
+  res.json({
+    user: user ? { id: user.id, email: user.email, outboxKey: user.outbox_key } : null,
+    csrf: csrf(value),
+  });
 }
 
 export function sessions(app: Express, pool: Pool): void {
@@ -116,9 +124,9 @@ export function sessions(app: Express, pool: Pool): void {
     const user = await transaction(pool, async (client) => {
       const {
         rows: [owner],
-      } = await client.query<{ id: string; email: string }>(
+      } = await client.query<{ id: string; email: string; outbox_key: string }>(
         `INSERT INTO owners(uid,email) VALUES($1,$2) ON CONFLICT(uid)
-         DO UPDATE SET email=excluded.email RETURNING id,email`,
+         DO UPDATE SET email=excluded.email RETURNING id,email,outbox_key`,
         [identity.uid, identity.email],
       );
       await client.query('DELETE FROM sessions WHERE digest=$1 OR expires_at<=now()', [

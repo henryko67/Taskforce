@@ -107,3 +107,19 @@ REST already carries mutations, so use a one-way event stream for revision
 notifications. PostgreSQL LISTEN shares updates between processes. One pool
 client stays occupied while streams exist. Refetch on reconnect because
 notifications are not durable. Keep hosting local to avoid duration billing.
+
+## ADR-012 · Recover interrupted task creation · 2026-12-31
+
+A signed-in tab tries the server first. A lost response leaves the result
+uncertain, so preserving the original request UUID matters more than matching
+titles. Another task can legitimately have the same title. Store only outstanding
+creates in an encrypted IndexedDB queue. Memory alone loses the retry key when
+a tab closes. A full offline task cache would retain private history and require
+edit and deletion conflict rules. Neither is necessary for new tasks.
+
+An exclusive Web Lock coordinates uploaders. Receipts in PostgreSQL still enforce
+idempotency across processes, crashes and interrupted responses. An authenticated
+list read can acknowledge up to 100 pending keys in the same database snapshot.
+A browser deletes each local record after confirmation, even if another device
+has since deleted the server task. A rejected or unreadable entry requires an
+explicit discard. See [recovery and limits](authentication.md#offline-creation).

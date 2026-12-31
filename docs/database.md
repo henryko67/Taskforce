@@ -6,20 +6,22 @@ stay in browser IndexedDB until explicit import. Account records live here.
 ```mermaid
 erDiagram
   owners ||--o{ tasks : owns
+  owners ||--o{ task_rate_limits : limits
   owners ||--o{ sessions : authenticates
   owners ||--o{ receipts : retries
   owners ||--o{ sources : imports
 ```
 
-| Table             | Columns and purpose                                                                      |
-| ----------------- | ---------------------------------------------------------------------------------------- |
-| owners            | id (UUID), uid (unique Firebase identity), email and revision (bigint list version)      |
-| sessions          | digest (hashed cookie), owner_id, auth_time (epoch seconds), checked_at and expires_at   |
-| receipts          | owner_id and request_key identify a fingerprint and JSON result for retries              |
-| sources           | owner_id and source_key identify a fingerprint and original task_id to prevent re-import |
-| legacy_tasks      | Original unowned rows quarantined during upgrade. No HTTP route accesses this table.     |
-| schema_migrations | Applied SQL filenames, recorded within the migration transaction                         |
-| taskforce_project | Singleton project_id guard against accidental cross-project use                          |
+| Table             | Columns and purpose                                                                                 |
+| ----------------- | --------------------------------------------------------------------------------------------------- |
+| owners            | id (UUID), uid (unique Firebase identity), email, revision and private outbox_key for pending tasks |
+| task_rate_limits  | owner_id and operation identify an attempt count and resets_at deadline                             |
+| sessions          | digest (hashed cookie), owner_id, auth_time (epoch seconds), checked_at and expires_at              |
+| receipts          | owner_id and request_key identify a fingerprint and JSON result for retries                         |
+| sources           | owner_id and source_key identify a fingerprint and original task_id to prevent re-import            |
+| legacy_tasks      | Original unowned rows quarantined during upgrade. No HTTP route accesses this table.                |
+| schema_migrations | Applied SQL filenames, recorded within the migration transaction                                    |
+| taskforce_project | Singleton project_id guard against accidental cross-project use                                     |
 
 Receipts outlive task deletion. A create receipt can retain the initial task
 title. Restrict database access and define retention before production.

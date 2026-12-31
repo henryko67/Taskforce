@@ -63,17 +63,41 @@ the server is still processing the sign-out. A pending logout takes priority.
 A normal logout revokes the current session only. Sign out everywhere revokes
 every session for the same owner. React aborts requests, clears the task UI
 and signals sibling tabs via BroadcastChannel. A database trigger tells Express
-to close the affected streams. If disconnected, keep the initiating tab open
-until the sign-out retry succeeds. A closed offline tab cannot revoke a cookie
-on the server.
+to close the affected streams. Offline logout hides the list immediately.
+A nonsecret localStorage marker tells the next open tab to finish revocation
+before restoring a session. If storage is blocked, keep the signing-out tab
+open until it reconnects. Offline revocation cannot reach the server immediately.
 
 The server uses one checked-out LISTEN connection per active Express instance.
 Task transactions advance an owner revision and publish a notification.
 [EventSource](../frontend/src/api.ts) carries revisions, never task titles.
 Authenticated GETs return the task list and X-Revision in a consistent snapshot.
 The client refreshes on newer revisions, reconnects and periodically reconciles.
-The browser hides account rows during connection loss. There is no offline
-account store.
+The browser hides synced account rows during connection loss.
+
+## Offline creation
+
+An already signed-in tab can add tasks while disconnected. Only pending creates
+appear offline, marked **(not synced)**. Editing and completing them require
+confirmation. The app needs a connection for a fresh page load, session check
+and sync. No background worker runs after the last tab closes.
+
+[The outbox](../frontend/src/outbox.ts) holds up to 100 unsynced tasks per
+account in IndexedDB. AES-GCM binds each encrypted payload to the owner and
+request UUID. The account key comes from the authenticated session and stays
+in memory on the client. Storage still reveals identifiers and retry timing.
+This protects against casual inspection after logout. It cannot defend against
+scripts running in a signed-in page. Clearing browser storage loses unsent tasks.
+Signing out leaves encrypted pending records recoverable by the same account.
+
+Tabs signal changes without sending task data. After a session check and SSE
+reconnection the client checks receipts, retries outstanding creates with their
+original keys and removes confirmed entries. Network failures back off. A 429
+pauses uploads across tabs for the Retry-After interval. The account allows
+60 create attempts and 5 guest import attempts per separate 60-second window
+across devices, alongside the per-process 600 API requests per IP per minute.
+These application limits bound writes. A public deployment still needs upstream
+traffic filtering for distributed floods.
 
 ## Browser data and guest imports
 
