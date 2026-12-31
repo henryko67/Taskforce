@@ -88,6 +88,14 @@ async function edit(tab: Page, from: string, to: { title: string; priority: stri
   await button('Save', tab).click();
   await tab.getByRole('dialog').waitFor({ state: 'hidden' });
   await checkbox(to.title, tab).waitFor();
+  // A second browser can render its draft before PostgreSQL accepts it.
+  if (tab !== page) {
+    await expect
+      .poll(saved, { timeout: 10000 })
+      .toEqual([
+        expect.objectContaining({ id, title: to.title, priority: to.priority, version: 2 }),
+      ]);
+  }
 }
 async function remove(tab: Page) {
   await button('Actions for ' + original.title, tab).click();
@@ -177,6 +185,7 @@ test('keeping an offline edit after remote deletion restores it under a fresh ID
   const other = await device(await login(app.url, user));
   await remove(other);
   await other.getByText('No tasks yet', { exact: true }).waitFor();
+  await expect.poll(saved, { timeout: 10000 }).toEqual([]);
   await online();
   await conflict().waitFor();
   expect(await conflict().innerText()).toMatch(/deleted/i);
@@ -262,4 +271,86 @@ test('deletion replaces a queued edit and uses the original task version', async
   await page.getByText('No tasks yet', { exact: true }).waitFor();
   expect(writes).toEqual(['DELETE "1"']);
   expect(await saved()).toEqual([]);
+}, 30000);
+
+test('another write after Keep mine requires reviewing the newer server version', async () => {
+  await edit(page, original.title, local);
+  await marker().waitFor();
+  const other = await device(await login(app.url, user));
+  await edit(other, original.title, remote);
+  await online();
+  await conflict().getByText(remote.title, { exact: true }).waitFor();
+
+  // Hold the outgoing resolution until the third writer commits, guaranteeing
+  // that the server version changes between review and conditional update.
+  const third = await login(app.url, user);
+  const newest = { ...remote, title: 'Revised budget', version: 3 };
+  const path = '/api/tasks/' + id;
+  await page.route(
+    app.url + path,
+    async (route) => {
+      await client(third)
+        .patch(path)
+        .set('If-Match', '"2"')
+        .send({ title: newest.title })
+        .expect(200);
+      await route.continue();
+    },
+    { times: 1 },
+  );
+  const response = page.waitForResponse(
+    (r) => r.url() === app.url + path && r.request().method() === 'PATCH',
+  );
+  await button('Keep mine').click();
+  const stale = await response;
+  expect(stale.request().headers()['if-match']).toBe('"2"');
+  expect(stale.status()).toBe(412);
+  await conflict().getByText(newest.title, { exact: true }).waitFor();
+  expect(await conflict().innerText()).toContain(local.title);
+  expect(await saved()).toEqual([{ id, ...newest }]);
+  await button('Use server').click();
+  await resolved();
+  await checkbox(newest.title).waitFor();
+  expect(await saved()).toEqual([{ id, ...newest }]);
+}, 30000);
+
+test('matching edits on two devices converge without another write or a conflict', async () => {
+  await edit(page, original.title, remote);
+  await marker().waitFor();
+  const other = await device(await login(app.url, user));
+  await edit(other, original.title, remote);
+  let writes = 0;
+  page.on('request', (req) => {
+    if (req.method() === 'PATCH') writes++;
+  });
+  await online();
+  await resolved();
+  await checkbox(remote.title).waitFor();
+  expect(writes).toBe(0);
+  expect(await saved()).toEqual([{ id, ...remote }]);
+}, 30000);
+
+test('competing priority-only edits show both priorities and preserve the chosen value', async () => {
+  await edit(page, original.title, { title: original.title, priority: 'low' });
+  await marker().waitFor();
+  const other = await device(await login(app.url, user));
+  await edit(other, original.title, { title: original.title, priority: 'high' });
+  await online();
+  await conflict().waitFor();
+  const details = await conflict().innerText();
+  expect(details).toMatch(/\blow\b/i);
+  expect(details).toMatch(/\bhigh\b/i);
+  expect(await saved()).toEqual([{ id, ...original, priority: 'high', version: 2 }]);
+  await button('Keep mine').click();
+  await expect
+    .poll(saved, { timeout: 10000 })
+    .toEqual([{ id, ...original, priority: 'low', version: 3 }]);
+  await resolved();
+  for (const tab of [page, other]) {
+    await tab
+      .getByRole('listitem')
+      .filter({ has: checkbox(original.title, tab) })
+      .getByText(/^low$/i)
+      .waitFor();
+  }
 }, 30000);
