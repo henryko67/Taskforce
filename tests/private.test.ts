@@ -80,11 +80,11 @@ test('remember me controls cookie persistence and expired sessions stop working'
   const temporary = await login(app.url, user);
   const persistent = await login(app.url, user, true);
   for (const { header } of [temporary, persistent]) {
-    expect(header).toMatch(/HttpOnly/i);
-    expect(header).toMatch(/SameSite=Lax/i);
+    expect(/HttpOnly/i.test(header)).toBe(true);
+    expect(/SameSite=Lax/i.test(header)).toBe(true);
   }
-  expect(temporary.header).not.toMatch(/Max-Age|Expires/i);
-  expect(persistent.header).toMatch(/Max-Age|Expires/i);
+  expect(/Max-Age|Expires/i.test(temporary.header)).toBe(false);
+  expect(/Max-Age|Expires/i.test(persistent.header)).toBe(true);
   await app.pool.query(
     "UPDATE sessions SET expires_at=now()-interval '1 second' WHERE owner_id=$1",
     [temporary.owner],
@@ -206,51 +206,54 @@ test('SSE reports only the subscribed owner revision after commit', async () => 
   }
 }, 15000);
 
-test('registration requires email verification, then login and password reset use the emulator', async () => {
-  const email = randomUUID() + '@example.test';
-  const password = randomUUID();
+test('the listener binds only to IPv4 loopback and CSP limits SDK connections', async () => {
+  expect(app.boundAddress).toBe('127.0.0.1');
+  const page = await request(app.url).get('/').expect(200);
+  const policy: string = page.headers['content-security-policy'];
+  const directives = policy.split(';').map((rule) => rule.trim());
+  expect(directives).toEqual(
+    expect.arrayContaining([
+      "connect-src 'self' http://127.0.0.1:9099",
+      "script-src 'self'",
+      "object-src 'none'",
+      "frame-ancestors 'none'",
+      "base-uri 'none'",
+      "form-action 'self'",
+    ]),
+  );
+});
+
+test('identity only publishes browser configuration and rejects the old password proxy', async () => {
   const agent = request.agent(app.url);
+  const config = await agent.get('/api/identity').expect(200);
+  expect(Object.keys(config.body).sort()).toEqual(['apiKey', 'emulatorUrl', 'projectId']);
+  expect(config.body.apiKey === 'demo-key').toBe(true);
+  expect(config.body.projectId).toBe('demo-taskforce');
+  expect(config.body.emulatorUrl).toBe('http://127.0.0.1:9099');
   const { body } = await agent.get('/api/session').expect(200);
-  const identity = (intent: string) =>
-    agent
-      .post('/api/identity')
-      .set('Origin', app.url)
-      .set('X-CSRF-Token', body.csrf)
-      .send({ intent, email, ...(intent === 'reset' ? {} : { password }) });
-  await identity('register').expect(200, { idToken: null });
-  // Only Firebase's action handler should receive verification codes.
   await agent
     .post('/api/identity')
     .set('Origin', app.url)
     .set('X-CSRF-Token', body.csrf)
-    .send({ intent: 'verify', oobCode: 'unsupported' })
-    .expect(400);
+    .send({ intent: 'register', email: randomUUID() + '@example.test', password: randomUUID() })
+    .expect(404);
   await agent.get('/api/tasks').expect(401);
-  const authHost = 'http://127.0.0.1:9099';
-  const codes = () =>
-    request(authHost).get('/emulator/v1/projects/demo-taskforce/oobCodes').expect(200);
-  type Code = { email: string; requestType: string; oobCode: string };
-  const verification = ((await codes()).body.oobCodes as Code[]).find(
-    (entry) => entry.email === email && entry.requestType === 'VERIFY_EMAIL',
-  );
-  if (!verification) throw new Error('Expected a local verification message');
-  await request(authHost)
-    .post('/identitytoolkit.googleapis.com/v1/accounts:update?key=demo-key')
-    .send({ oobCode: verification.oobCode })
-    .expect(200);
-  const result = await identity('login').expect(200);
-  expect(typeof result.body.idToken).toBe('string');
-  const signedIn = await exchange(app.url, result.body.idToken);
-  expect(signedIn.status).toBe(200);
-  await identity('reset').expect(200, { idToken: null });
-  expect(
-    ((await codes()).body.oobCodes as Code[]).some(
-      (entry) => entry.email === email && entry.requestType === 'PASSWORD_RESET',
-    ),
-  ).toBe(true);
 });
 
-test('invalid tokens cannot create sessions and config is not published', async () => {
+test('session exchange requires both the bootstrap CSRF token and same origin', async () => {
+  const agent = request.agent(app.url);
+  const { body } = await agent.get('/api/session').expect(200);
+  const { idToken } = await account();
+  const exchangeToken = () => agent.post('/api/session').send({ idToken, remember: false });
+  await exchangeToken().set('Origin', app.url).expect(403);
+  await exchangeToken()
+    .set('Origin', 'https://other.example')
+    .set('X-CSRF-Token', body.csrf)
+    .expect(403);
+  await agent.get('/api/tasks').expect(401);
+});
+
+test('invalid tokens cannot create sessions', async () => {
   await request(app.url).get('/api/config').expect(404);
   const response = await exchange(app.url, 'invalid');
   expect(response.status).toBe(401);

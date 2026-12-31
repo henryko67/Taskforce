@@ -44,12 +44,15 @@ async function access({ onTestFinished }: TestContext) {
   page.setDefaultTimeout(5000);
   const button = (name: string) => page.getByRole('button', { name, exact: true });
   const field = page.getByLabel('Password', { exact: true });
-  const identity = app.url + '/api/identity';
-  async function signIn(value: string) {
+  async function signIn(value: string, outcome: 'verified' | 'unverified' | 'invalid') {
     await field.fill(value);
-    const response = page.waitForResponse(identity);
     await button('Sign in').click();
-    return response;
+    if (outcome === 'verified') return button('Sign out').waitFor();
+    const message =
+      outcome === 'invalid'
+        ? 'Check your email address and password.'
+        : 'Verify your email before signing in.';
+    await page.getByText(message, { exact: true }).waitFor();
   }
   async function sessionEmail() {
     const response = await page.request.get(app.url + '/api/session');
@@ -58,18 +61,29 @@ async function access({ onTestFinished }: TestContext) {
   }
 
   await page.goto(app.url);
-  return { page, button, field, identity, signIn, sessionEmail, pool: app.pool };
+  return { page, button, field, signIn, sessionEmail, pool: app.pool, origin: app.url };
 }
 
 test('registration requires matching passwords and only a verified login starts a session', async (context) => {
-  const { page, button, field, identity, signIn, sessionEmail } = await access(context);
+  const { page, button, field, signIn, sessionEmail, origin } = await access(context);
   const email = randomUUID() + '@example.test';
   const password = randomUUID();
   const confirm = page.getByLabel('Confirm password');
   const resend = button('Resend verification email');
   let attempts = 0;
+  let credentialLeak = false;
+  const exchanges: string[][] = [];
   page.on('request', (request) => {
-    if (request.url() === identity) attempts++;
+    const url = new URL(request.url());
+    const body = request.postData() ?? '';
+    if (url.origin === emulator && request.method() === 'POST' && body.includes(password))
+      attempts++;
+    if (url.origin !== origin) return;
+    // Collect only booleans and field names so failures never print secrets.
+    if (url.href.includes(password) || body.includes(password) || /"password"/i.test(body))
+      credentialLeak = true;
+    if (url.pathname === '/api/session' && request.method() === 'POST')
+      exchanges.push(Object.keys(request.postDataJSON()).sort());
   });
   await button('Register').click();
   await page.getByLabel('Email', { exact: true }).fill(email);
@@ -83,16 +97,13 @@ test('registration requires matching passwords and only a verified login starts 
   await page.getByText('Check your email to verify your address, then sign in.').waitFor();
   expect(await confirm.count()).toBe(0);
   expect(await sessionEmail()).toBeNull();
+  expect(attempts).toBeGreaterThan(0);
   const initial = await links(email);
   expect(initial.length).toBe(1);
 
-  expect((await signIn(randomUUID())).status()).toBe(400);
-  await page.getByText('Check your email address and password.').waitFor();
+  await signIn(randomUUID(), 'invalid');
   expect(await resend.count()).toBe(0);
-  const denied = await signIn(password);
-  expect(denied.status()).toBe(403);
-  expect((await denied.json()).code).toBe('EMAIL_NOT_VERIFIED');
-  await page.getByText('Verify your email before signing in.').waitFor();
+  await signIn(password, 'unverified');
   expect(await sessionEmail()).toBeNull();
   const pending = await links(email);
   expect(pending.length).toBe(1);
@@ -106,8 +117,17 @@ test('registration requires matching passwords and only a verified login starts 
   expect((await fetch(fresh, { redirect: 'error' })).status).toBe(200);
   expect((await fetch(fresh, { redirect: 'error' })).status).toBe(400);
 
-  expect((await signIn(password)).status()).toBe(200);
-  await button('Sign out').waitFor();
+  expect(exchanges).toHaveLength(0);
+  await signIn(password, 'verified');
+  expect(exchanges).toEqual([['idToken', 'remember']]);
+  expect(credentialLeak).toBe(false);
+  const persisted = await page.evaluate(
+    async () =>
+      [...Object.keys(localStorage), ...Object.keys(sessionStorage)].some((key) =>
+        key.startsWith('firebase:authUser:'),
+      ) || (await indexedDB.databases()).some((db) => db.name === 'firebaseLocalStorageDb'),
+  );
+  expect(persisted).toBe(false);
   await page.reload();
   await button('Sign out').waitFor();
   expect(await sessionEmail()).toBe(email);
@@ -145,7 +165,6 @@ async function resetInTab(ui: Awaited<ReturnType<typeof access>>, email: string)
     );
   }
   async function expectSession() {
-    await button('Sign out').waitFor();
     expect(await sessionEmail()).toBe(email);
   }
   return { email, complete, signIn, sessionEmail, expectSession };
@@ -155,9 +174,7 @@ test('only completing a password reset verifies an unverified account', async (c
   const { email, password, complete, signIn, sessionEmail } = await requestReset(context);
   const user = await getAuth().getUserByEmail(email);
   expect(user.emailVerified).toBe(false);
-  const denied = await signIn(password);
-  expect(denied.status()).toBe(403);
-  expect((await denied.json()).code).toBe('EMAIL_NOT_VERIFIED');
+  await signIn(password, 'unverified');
   expect((await complete(randomUUID())).status).toBe(200);
   expect((await getAuth().getUser(user.uid)).emailVerified).toBe(true);
   expect(await sessionEmail()).toBeNull();
@@ -167,9 +184,9 @@ test('after recovery Taskforce rejects the original password and accepts the rep
   const { password, complete, signIn, sessionEmail, expectSession } = await requestReset(context);
   const replacement = randomUUID();
   expect((await complete(replacement)).status).toBe(200);
-  expect((await signIn(password)).status()).toBe(400);
+  await signIn(password, 'invalid');
   expect(await sessionEmail()).toBeNull();
-  expect((await signIn(replacement)).status()).toBe(200);
+  await signIn(replacement, 'verified');
   await expectSession();
 }, 30000);
 
@@ -180,7 +197,7 @@ test('a used password reset link cannot change the password again', async (conte
   const replay = await complete(randomUUID());
   expect(replay.status).toBe(400);
   expect((await replay.json()).error.message).toBe('INVALID_OOB_CODE');
-  expect((await signIn(replacement)).status()).toBe(200);
+  await signIn(replacement, 'verified');
   await expectSession();
 }, 30000);
 
@@ -200,10 +217,7 @@ test('a failed login after registration can recover the same unverified account 
   const original = await auth.getUserByEmail(email);
   expect(original.emailVerified).toBe(false);
 
-  const wrong = await signIn(randomUUID());
-  expect(wrong.status()).toBe(400);
-  expect((await wrong.json()).code).toBe('INVALID_REQUEST');
-  await page.getByText('Check your email address and password.', { exact: true }).waitFor();
+  await signIn(randomUUID(), 'invalid');
   expect(await button('Resend verification email').count()).toBe(0);
   expect(await sessionEmail()).toBeNull();
 
@@ -212,7 +226,7 @@ test('a failed login after registration can recover the same unverified account 
   const replacement = randomUUID();
   expect((await complete(replacement)).status).toBe(200);
   expect(await sessionEmail()).toBeNull();
-  expect((await signIn(replacement)).status()).toBe(200);
+  await signIn(replacement, 'verified');
   await expectSession();
 
   let token: string | undefined;
