@@ -1,0 +1,233 @@
+import { randomUUID } from 'node:crypto';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { chromium, type Browser, type Page } from 'playwright';
+import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from 'vitest';
+import { launch } from '../runtime.js';
+import { account, authenticate, login } from './auth.js';
+
+let app: Awaited<ReturnType<typeof launch>>;
+let directory: string;
+let browser: Browser;
+let page: Page;
+let title: string;
+
+beforeAll(async () => {
+  expect(process.env.FIREBASE_AUTH_EMULATOR_HOST).toBe('127.0.0.1:9099');
+  directory = await mkdtemp(join(tmpdir(), 'todo-offline-'));
+  app = await launch({ directory });
+  browser = await chromium.launch();
+}, 30000);
+
+afterAll(async () => {
+  await browser?.close();
+  await app?.close();
+  if (directory) await rm(directory, { recursive: true, force: true });
+}, 30000);
+
+beforeEach(async () => {
+  title = 'Read book ' + randomUUID().slice(0, 8);
+  const context = await browser.newContext();
+  context.setDefaultTimeout(10000);
+  page = await context.newPage();
+});
+
+afterEach(async () => {
+  await page.context().close();
+});
+
+function button(name: string, tab = page) {
+  return tab.getByRole('button', { name, exact: true });
+}
+function task(tab = page) {
+  return tab.getByRole('checkbox', { name: title, exact: true });
+}
+function marker(tab = page) {
+  return tab.getByText('(not synced)', { exact: true });
+}
+async function openAccount(user?: Awaited<ReturnType<typeof account>>) {
+  const session = await login(app.url, user);
+  await authenticate(page.context(), session);
+  await page.goto(app.url);
+  await page.getByText('No tasks yet', { exact: true }).waitFor();
+  return session.owner;
+}
+async function add() {
+  await page.getByRole('textbox', { name: 'Task title' }).fill(title);
+  await page.getByRole('combobox', { name: 'Priority', exact: true }).selectOption('high');
+  await button('Add task').click();
+}
+async function pending() {
+  return page.evaluate(async (text) => {
+    const name = 'taskforce-outbox';
+    if (!(await indexedDB.databases()).some((db) => db.name === name)) return 0;
+    const open = indexedDB.open(name);
+    return new Promise<number>((resolve, reject) => {
+      open.onerror = () => reject(open.error);
+      open.onsuccess = () => {
+        const db = open.result;
+        const read = db.transaction('pending').objectStore('pending').getAll();
+        read.onerror = () => reject(read.error);
+        read.onsuccess = () => {
+          const serialized = JSON.stringify(read.result, (_, value) =>
+            value instanceof ArrayBuffer || value instanceof Uint8Array
+              ? new TextDecoder().decode(value)
+              : value,
+          );
+          if (serialized.includes(text)) reject(new Error('Outbox exposes plaintext title'));
+          else resolve(read.result.length);
+        };
+        db.close();
+      };
+    });
+  }, title);
+}
+async function saved() {
+  return (
+    await app.pool.query('SELECT owner_id, priority, completed FROM tasks WHERE title=$1', [title])
+  ).rows;
+}
+async function synced(owner: string, ...tabs: Page[]) {
+  for (const tab of tabs) {
+    await task(tab).waitFor();
+    await marker(tab).waitFor({ state: 'hidden' });
+    await expect.poll(() => task(tab).isEnabled(), { timeout: 10000 }).toBe(true);
+    expect(await task(tab).count()).toBe(1);
+  }
+  await expect.poll(pending, { timeout: 10000 }).toBe(0);
+  expect(await saved()).toEqual([{ owner_id: owner, priority: 'high', completed: false }]);
+  const receipts = await app.pool.query('SELECT request_key FROM receipts WHERE owner_id=$1', [
+    owner,
+  ]);
+  expect(receipts.rowCount).toBe(1);
+}
+
+test('two offline tabs share one encrypted pending create and reconcile it once on reconnect', async () => {
+  const owner = await openAccount();
+  const tab = await page.context().newPage();
+  await tab.goto(app.url);
+  await tab.getByText('No tasks yet', { exact: true }).waitFor();
+  await page.context().setOffline(true);
+  await add();
+  for (const current of [page, tab]) {
+    await marker(current).waitFor();
+    expect(await task(current).isDisabled()).toBe(true);
+    expect(await button('Actions for ' + title, current).isDisabled()).toBe(true);
+  }
+  expect(await pending()).toBe(1);
+  expect(await saved()).toEqual([]);
+  await page.context().setOffline(false);
+  await synced(owner, page, tab);
+}, 30000);
+
+test('a committed POST with a lost response reconciles without duplicating the task', async () => {
+  const owner = await openAccount();
+  const keys: string[] = [];
+  let committed = false;
+  await page.route('**/api/tasks', async (route) => {
+    if (route.request().method() !== 'POST') return route.continue();
+    keys.push(route.request().headers()['idempotency-key']);
+    if (keys.length > 1) return route.continue();
+    const response = await route.fetch();
+    committed = response.status() === 201;
+    await route.abort('failed');
+  });
+  await add();
+  // A snapshot can acknowledge the receipt before a retry is necessary.
+  await expect.poll(() => page.getByLabel('Task title').inputValue(), { timeout: 10000 }).toBe('');
+  await synced(owner, page);
+  expect(committed).toBe(true);
+  expect(keys[0]).toBeTruthy();
+  expect(new Set(keys).size).toBe(1);
+}, 30000);
+
+test('offline sign-out hides queued work and only its original owner can resume it', async () => {
+  const user = await account();
+  const owner = await openAccount(user);
+  await page.context().setOffline(true);
+  await add();
+  await marker().waitFor();
+  await button('Sign out').click();
+  await button('Retry sign out').waitFor();
+  expect(await task().count()).toBe(0);
+  expect(await marker().count()).toBe(0);
+  await page.context().setOffline(false);
+  await button('Continue as guest').waitFor();
+  expect(await pending()).toBe(1);
+  await openAccount();
+  expect(await task().count()).toBe(0);
+  expect(await marker().count()).toBe(0);
+  expect(await saved()).toEqual([]);
+  expect(await pending()).toBe(1);
+  await button('Sign out').click();
+  await button('Continue as guest').waitFor();
+  await authenticate(page.context(), await login(app.url, user));
+  await page.goto(app.url);
+  await synced(owner, page);
+}, 30000);
+
+test('guest creates stay local through reconnect and never enter the account queue', async () => {
+  await page.goto(app.url);
+  const requests: string[] = [];
+  page.on('request', (req) => {
+    if (new URL(req.url()).pathname.startsWith('/api/tasks')) requests.push(req.method());
+  });
+  await button('Continue as guest').click();
+  await page.context().setOffline(true);
+  await add();
+  await task().waitFor();
+  expect(await marker().count()).toBe(0);
+  await task().click();
+  await expect.poll(() => task().isChecked()).toBe(true);
+  await page.context().setOffline(false);
+  await page.reload();
+  await button('Continue as guest').click();
+  await task().waitFor();
+  expect(await task().isChecked()).toBe(true);
+  expect(await pending()).toBe(0);
+  expect(requests).toEqual([]);
+  expect(await saved()).toEqual([]);
+}, 30000);
+
+test('a validation rejection keeps the editable draft out of automatic retries', async () => {
+  await openAccount();
+  await page.route('**/api/tasks', (route) =>
+    route.request().method() === 'POST'
+      ? route.fulfill({
+          status: 400,
+          json: { code: 'INVALID_REQUEST', message: 'Choose a valid priority.' },
+        })
+      : route.continue(),
+  );
+  await add();
+  await page.getByText('Choose a valid priority.').waitFor();
+  expect(await page.getByLabel('Task title').inputValue()).toBe(title);
+  expect(await marker().count()).toBe(0);
+  expect(await pending()).toBe(0);
+  expect(await saved()).toEqual([]);
+}, 30000);
+
+test('rate-limited sync retries automatically with the original create key', async () => {
+  const owner = await openAccount();
+  const keys: string[] = [];
+  await page.route('**/api/tasks', (route) => {
+    if (route.request().method() !== 'POST') return route.continue();
+    keys.push(route.request().headers()['idempotency-key']);
+    return keys.length === 1
+      ? route.fulfill({
+          status: 429,
+          headers: { 'Retry-After': '1' },
+          json: { code: 'RATE_LIMIT', message: 'Try again later.' },
+        })
+      : route.continue();
+  });
+  await page.context().setOffline(true);
+  await add();
+  await marker().waitFor();
+  await page.context().setOffline(false);
+  await synced(owner, page);
+  expect(keys.length).toBeGreaterThanOrEqual(2);
+  expect(keys[0]).toBeTruthy();
+  expect(new Set(keys).size).toBe(1);
+}, 30000);
