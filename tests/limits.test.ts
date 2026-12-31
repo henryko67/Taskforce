@@ -19,48 +19,122 @@ afterAll(async () => {
   if (directory) await rm(directory, { recursive: true, force: true });
 }, 30000);
 
-test.each([
-  { operation: 'create', limit: 60, path: '/api/tasks', status: 201 },
-  { operation: 'import', limit: 5, path: '/api/tasks/import', status: 200 },
-])(
-  '$operation attempts share an account limit across devices',
-  async ({ operation, limit, path, status }) => {
-    const user = await account();
-    const first = await login(app.url, user);
-    const second = await login(app.url, user);
-    const other = await login(app.url);
-    const task = { title: 'Sync notes', priority: 'low' };
-    function attempt(session: Session) {
-      const key = randomUUID();
-      const body =
-        operation === 'create'
-          ? task
-          : {
-              tasks: [{ ...task, completed: false, sourceKey: randomUUID() }],
-            };
-      return () => client(session, key).post(path).send(body);
-    }
+const task = { title: 'Sync notes', priority: 'low' };
 
-    for (let i = 1; i < limit; i++) await attempt(first)().expect(status);
-    // Two sessions compete for the final slot. The rejected write must be retryable.
-    const attempts = [attempt(first), attempt(second)];
-    const responses = await Promise.all(attempts.map((send) => send()));
-    expect(responses.filter((response) => response.status === status)).toHaveLength(1);
-    const rejected = responses.findIndex((response) => response.status === 429);
-    expect(rejected).toBeGreaterThanOrEqual(0);
-    expect(responses[rejected].body.code).toBe('RATE_LIMIT');
-    const seconds = Number(responses[rejected].headers['retry-after']);
-    expect(seconds).toBeGreaterThanOrEqual(1);
-    expect(seconds).toBeLessThanOrEqual(60);
-    expect((await client(first).get('/api/tasks').expect(200)).body).toHaveLength(limit);
-    await attempt(other)().expect(status);
+function create(session: Session, key = randomUUID()) {
+  return () => client(session, key).post('/api/tasks').send(task);
+}
 
-    await app.pool.query(
-      "UPDATE task_rate_limits SET resets_at = now() - interval '1 second' WHERE owner_id=$1 AND operation=$2",
-      [first.owner, operation],
-    );
-    await attempts[rejected]().expect(status);
-    expect((await client(first).get('/api/tasks').expect(200)).body).toHaveLength(limit + 1);
-  },
-  30000,
-);
+async function balance(owner: string) {
+  const { rows } = await app.pool.query(
+    'SELECT tokens::float8 AS tokens FROM task_create_buckets WHERE owner_id=$1',
+    [owner],
+  );
+  return rows[0].tokens as number;
+}
+
+test('create starts with 20 tokens, preserves fractional refill and caps idle credit before debit', async () => {
+  const session = await login(app.url);
+  const { owner } = session;
+  await create(session)().expect(201);
+  expect(await balance(owner)).toBe(19);
+
+  // Keep microseconds in PostgreSQL. Compare the persisted refill times instead
+  // of assuming the request took a particular amount of wall-clock time.
+  const {
+    rows: [seed],
+  } = await app.pool.query(
+    `UPDATE task_create_buckets SET tokens=0.75, refilled_at=now()-interval '0.5 second'
+     WHERE owner_id=$1 RETURNING refilled_at::text AS start`,
+    [owner],
+  );
+  await create(session)().expect(201);
+  const {
+    rows: [refill],
+  } = await app.pool.query(
+    `SELECT tokens::float8 AS tokens,
+       extract(epoch FROM refilled_at-$2::timestamptz)::float8 AS elapsed
+     FROM task_create_buckets WHERE owner_id=$1`,
+    [owner, seed.start],
+  );
+  expect(refill.elapsed).toBeGreaterThanOrEqual(0.5);
+  expect(refill.tokens).toBeCloseTo(Math.min(20, 0.75 + refill.elapsed) - 1, 6);
+
+  await app.pool.query(
+    "UPDATE task_create_buckets SET refilled_at=now()-interval '1 hour' WHERE owner_id=$1",
+    [owner],
+  );
+  await create(session)().expect(201);
+  expect(await balance(owner)).toBe(19);
+}, 30000);
+
+test('two devices compete for the last create token and only the rejected write needs retrying', async () => {
+  const user = await account();
+  const first = await login(app.url, user);
+  const second = await login(app.url, user);
+  const other = await login(app.url);
+  // A future watermark prevents clock jitter from adding credit, and must never move backwards.
+  const {
+    rows: [seed],
+  } = await app.pool.query(
+    `INSERT INTO task_create_buckets(owner_id,tokens,refilled_at)
+     VALUES ($1,1.25,now()+interval '5 minutes') RETURNING refilled_at::text AS watermark`,
+    [first.owner],
+  );
+  const attempts = [create(first), create(second)];
+  const responses = await Promise.all(attempts.map((send) => send()));
+  expect(responses.map((r) => r.status).sort()).toEqual([201, 429]);
+  const rejected = responses.findIndex((r) => r.status === 429);
+  expect(responses[rejected].body.code).toBe('RATE_LIMIT');
+  expect(responses[rejected].headers['retry-after']).toBe('1');
+  expect(await balance(first.owner)).toBe(0.25);
+  await attempts[rejected]().expect('Retry-After', '1').expect(429);
+  expect(await balance(first.owner)).toBe(0.25);
+  const {
+    rows: [bucket],
+  } = await app.pool.query(
+    'SELECT refilled_at::text AS watermark FROM task_create_buckets WHERE owner_id=$1',
+    [first.owner],
+  );
+  expect(bucket.watermark).toBe(seed.watermark);
+  expect((await client(first).get('/api/tasks').expect(200)).body).toHaveLength(1);
+  await create(other)().expect(201);
+  expect(await balance(other.owner)).toBe(19);
+
+  await app.pool.query(
+    "UPDATE task_create_buckets SET refilled_at=now()-interval '1 second' WHERE owner_id=$1",
+    [first.owner],
+  );
+  await attempts[rejected]().expect(201);
+  expect((await client(second).get('/api/tasks').expect(200)).body).toHaveLength(2);
+}, 30000);
+
+test('imports still share a five-attempt fixed window across devices', async () => {
+  const user = await account();
+  const first = await login(app.url, user);
+  const second = await login(app.url, user);
+  const other = await login(app.url);
+  function attempt(session: Session) {
+    const key = randomUUID();
+    const body = { tasks: [{ ...task, completed: false, sourceKey: randomUUID() }] };
+    return () => client(session, key).post('/api/tasks/import').send(body);
+  }
+  for (let i = 0; i < 4; i++) await attempt(first)().expect(200);
+  const attempts = [attempt(first), attempt(second)];
+  const responses = await Promise.all(attempts.map((send) => send()));
+  expect(responses.map((r) => r.status).sort()).toEqual([200, 429]);
+  const rejected = responses.findIndex((response) => response.status === 429);
+  expect(responses[rejected].body.code).toBe('RATE_LIMIT');
+  const seconds = Number(responses[rejected].headers['retry-after']);
+  expect(seconds).toBeGreaterThanOrEqual(1);
+  expect(seconds).toBeLessThanOrEqual(60);
+  expect((await client(first).get('/api/tasks').expect(200)).body).toHaveLength(5);
+  await attempt(other)().expect(200);
+
+  await app.pool.query(
+    "UPDATE task_rate_limits SET resets_at = now() - interval '1 second' WHERE owner_id=$1 AND operation='import'",
+    [first.owner],
+  );
+  await attempts[rejected]().expect(200);
+  expect((await client(first).get('/api/tasks').expect(200)).body).toHaveLength(6);
+}, 30000);
