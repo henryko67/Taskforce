@@ -53,10 +53,10 @@ async function openAccount(user?: Awaited<ReturnType<typeof account>>) {
   await page.getByText('No tasks yet', { exact: true }).waitFor();
   return session.owner;
 }
-async function add() {
-  await page.getByRole('textbox', { name: 'Task title' }).fill(title);
-  await page.getByRole('combobox', { name: 'Priority', exact: true }).selectOption('high');
-  await button('Add task').click();
+async function add(name = title, tab = page) {
+  await tab.getByRole('textbox', { name: 'Task title' }).fill(name);
+  await tab.getByRole('combobox', { name: 'Priority', exact: true }).selectOption('high');
+  await button('Add task', tab).click();
 }
 async function pending() {
   return page.evaluate(async (text) => {
@@ -230,4 +230,113 @@ test('rate-limited sync retries automatically with the original create key', asy
   expect(keys.length).toBeGreaterThanOrEqual(2);
   expect(keys[0]).toBeTruthy();
   expect(new Set(keys).size).toBe(1);
+}, 30000);
+
+test('closing the last tab after offline sign-out cannot restore or drain the prior session', async () => {
+  await openAccount();
+  const context = page.context();
+  await context.setOffline(true);
+  await add();
+  await marker().waitFor();
+  await button('Sign out').click();
+  await button('Retry sign out').waitFor();
+  await page.close();
+  await context.setOffline(false);
+
+  let submissions = 0;
+  page = await context.newPage();
+  page.on('request', (req) => {
+    if (req.method() === 'POST' && req.url() === app.url + '/api/tasks') submissions++;
+  });
+  await page.goto(app.url);
+  await button('Continue as guest').waitFor();
+  expect(await task().count()).toBe(0);
+  expect(await marker().count()).toBe(0);
+  const session = await page.request.get(app.url + '/api/session');
+  expect((await session.json()).user === null).toBe(true);
+  expect(await pending()).toBe(1);
+  expect(submissions).toBe(0);
+  expect(await saved()).toEqual([]);
+}, 30000);
+
+test('a rate limit pauses both queued creates across tabs before both drain', async () => {
+  const owner = await openAccount();
+  const context = page.context();
+  const tab = await context.newPage();
+  await tab.goto(app.url);
+  await tab.getByText('No tasks yet', { exact: true }).waitFor();
+  await context.setOffline(true);
+  const second = title + ' again';
+  await add();
+  await marker(tab).waitFor();
+  await add(second, tab);
+  await marker(page).nth(1).waitFor();
+  expect(await pending()).toBe(2);
+
+  const attempts: number[] = [];
+  await context.route('**/api/tasks', (route) => {
+    if (route.request().method() !== 'POST') return route.continue();
+    attempts.push(performance.now());
+    return attempts.length === 1
+      ? route.fulfill({
+          status: 429,
+          headers: { 'Retry-After': '1' },
+          json: { code: 'RATE_LIMIT', message: 'Try again later.' },
+        })
+      : route.continue();
+  });
+  await context.setOffline(false);
+  await expect.poll(pending, { timeout: 10000 }).toBe(0);
+  expect(attempts.length).toBeGreaterThanOrEqual(3);
+  expect(attempts[1] - attempts[0]).toBeGreaterThanOrEqual(900);
+  for (const current of [page, tab]) {
+    await marker(current).first().waitFor({ state: 'hidden' });
+    await task(current).waitFor();
+    await current.getByRole('checkbox', { name: second, exact: true }).waitFor();
+  }
+  const result = await app.pool.query('SELECT title FROM tasks WHERE owner_id=$1', [owner]);
+  expect(result.rows.map((row) => row.title).sort()).toEqual([title, second]);
+}, 30000);
+
+test('a corrupt queued task can be discarded without blocking a healthy create', async () => {
+  const owner = await openAccount();
+  await page.context().setOffline(true);
+  await add(title + ' damaged');
+  await marker().waitFor();
+  // Damage only the first entry, before the healthy one is added.
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve, reject) => {
+        const open = indexedDB.open('taskforce-outbox');
+        open.onerror = () => reject(open.error);
+        open.onsuccess = () => {
+          const db = open.result;
+          const tx = db.transaction('pending', 'readwrite');
+          tx.oncomplete = () => resolve();
+          tx.onabort = () => reject(tx.error);
+          const cursor = tx.objectStore('pending').openCursor();
+          cursor.onsuccess = () => {
+            if (!cursor.result) return tx.abort();
+            cursor.result.update({ ...cursor.result.value, ciphertext: new ArrayBuffer(1) });
+          };
+          db.close();
+        };
+      }),
+  );
+  await add();
+  await task().waitFor();
+  expect(await pending()).toBe(2);
+  await page.context().setOffline(false);
+  await expect.poll(pending, { timeout: 10000 }).toBe(1);
+  await expect.poll(() => task().isEnabled(), { timeout: 10000 }).toBe(true);
+  expect(await saved()).toEqual([{ owner_id: owner, priority: 'high', completed: false }]);
+  let confirmed = false;
+  page.once('dialog', async (dialog) => {
+    confirmed = dialog.type() === 'confirm';
+    await dialog.accept();
+  });
+  await button('Discard').click();
+  expect(confirmed).toBe(true);
+  await synced(owner, page);
+  expect(await button('Discard').count()).toBe(0);
 }, 30000);
