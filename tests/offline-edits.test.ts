@@ -4,9 +4,16 @@ import { join } from 'node:path';
 import { chromium, type Browser, type Page } from 'playwright';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from 'vitest';
 import { launch } from '../runtime.js';
-import { account, authenticate, client, login, type Session } from './auth.js';
+import {
+  account,
+  authenticate,
+  client,
+  login,
+  revokeWhileOffline,
+  signBackIn,
+  type Session,
+} from './auth.js';
 
-let directory: string;
 let app: Awaited<ReturnType<typeof launch>>;
 let browser: Browser;
 let page: Page;
@@ -20,15 +27,11 @@ const local = { title: 'Study notes', priority: 'low' };
 
 beforeAll(async () => {
   expect(process.env.FIREBASE_AUTH_EMULATOR_HOST).toBe('127.0.0.1:9099');
-  directory = await mkdtemp(join(tmpdir(), 'taskforce-offline-edits-'));
-  app = await launch({ directory });
   browser = await chromium.launch();
 }, 30000);
 
 afterAll(async () => {
   await browser?.close();
-  await app?.close();
-  if (directory) await rm(directory, { recursive: true, force: true });
 }, 30000);
 
 function button(name: string, tab = page) {
@@ -59,7 +62,13 @@ async function saved() {
   return rows;
 }
 
-beforeEach(async () => {
+beforeEach(async ({ onTestFinished }) => {
+  // Each scenario gets its own real session limiter and disposable database.
+  const directory = await mkdtemp(join(tmpdir(), 'taskforce-offline-edits-'));
+  onTestFinished(() => rm(directory, { recursive: true, force: true }));
+  app = await launch({ directory });
+  const server = app;
+  onTestFinished(() => server.close());
   user = await account();
   session = await login(app.url, user);
   const created = await client(session)
@@ -655,4 +664,49 @@ test('a rate-limited restore does not delay an unrelated edit in a sibling tab',
     .getByText('(not synced)', { exact: true })
     .waitFor();
   expect(imports).toBe(1);
+}, 30000);
+
+test.each(['edit', 'delete'])(
+  'remote sign-out defers an offline %s until owner reauthentication',
+  async (action) => {
+    const other = await device(await login(app.url, user));
+    if (action === 'edit') {
+      await edit(page, original.title, local);
+      await marker().waitFor();
+    } else {
+      await remove(page);
+      await page.getByText('Deletion pending', { exact: true }).waitFor();
+    }
+    await revokeWhileOffline(page, other);
+    expect(await saved()).toEqual([{ id, ...original }]);
+    expect(await marker().count()).toBe(0);
+    await signBackIn(page, user);
+    if (action === 'edit') {
+      await checkbox(local.title).waitFor();
+      await resolved();
+      await expect.poll(saved).toEqual([{ id, ...local, completed: false, version: 2 }]);
+    } else {
+      await page.getByText('No tasks yet', { exact: true }).waitFor();
+      await expect.poll(saved).toEqual([]);
+    }
+  },
+  30000,
+);
+
+test('an offline edit conflicting with a newer version still requires review after remote sign-out', async () => {
+  await edit(page, original.title, local);
+  await marker().waitFor();
+  const other = await device(await login(app.url, user));
+  await edit(other, original.title, remote);
+  await revokeWhileOffline(page, other);
+  expect(await saved()).toEqual([{ id, ...remote }]);
+  await signBackIn(page, user);
+  await conflict().waitFor();
+  const details = await conflict().innerText();
+  for (const value of [local.title, remote.title, local.priority, remote.priority])
+    expect(details).toContain(value);
+  expect(await saved()).toEqual([{ id, ...remote }]);
+  await button('Keep mine').click();
+  await resolved();
+  await expect.poll(saved).toEqual([{ id, ...local, completed: false, version: 3 }]);
 }, 30000);

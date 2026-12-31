@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { chromium, type Browser, type Page } from 'playwright';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from 'vitest';
 import { launch } from '../runtime.js';
-import { account, authenticate, client, login } from './auth.js';
+import { account, authenticate, client, login, revokeWhileOffline, signBackIn } from './auth.js';
 
 let app: Awaited<ReturnType<typeof launch>>;
 let directory: string;
@@ -394,3 +394,40 @@ test('an abandoned sign-out everywhere never revokes a newer session or its othe
   await client(independent).get('/api/tasks').expect(200);
   expect(await button('Sign out', page).isVisible()).toBe(true);
 }, 30000);
+
+test.each(['original owner', 'different account'])(
+  'remote sign-out preserves an encrypted offline create before login as %s',
+  async (next) => {
+    const user = await account();
+    const owner = await openAccount(user);
+    const other = await browser.newPage();
+    try {
+      await authenticate(other.context(), await login(app.url, user));
+      await other.goto(app.url);
+      await other.getByText('No tasks yet', { exact: true }).waitFor();
+      await page.context().setOffline(true);
+      await add();
+      await marker().waitFor();
+      expect(await pending()).toBe(1);
+      await revokeWhileOffline(page, other);
+      expect(await task().count()).toBe(0);
+      expect(await pending()).toBe(1);
+      expect(await saved()).toEqual([]);
+      if (next === 'different account') {
+        await signBackIn(page, await account());
+        await page.getByText('No tasks yet', { exact: true }).waitFor();
+        expect(await task().count()).toBe(0);
+        expect(await marker().count()).toBe(0);
+        expect(await pending()).toBe(1);
+        expect(await saved()).toEqual([]);
+        await button('Sign out').click();
+        await button('Continue as guest').waitFor();
+      }
+      await signBackIn(page, user);
+      await synced(owner, page);
+    } finally {
+      await other.context().close();
+    }
+  },
+  30000,
+);

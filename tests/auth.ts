@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { getAuth } from 'firebase-admin/auth';
-import type { BrowserContext } from 'playwright';
+import type { BrowserContext, Page } from 'playwright';
 import request from 'supertest';
 
 export async function account(verified = true) {
@@ -68,4 +68,33 @@ export async function authenticate(context: BrowserContext, session: Session) {
       sameSite: 'Lax',
     },
   ]);
+}
+
+// Separate contexts provide independent cookies, IndexedDB and network state.
+export async function revokeWhileOffline(offline: Page, online: Page) {
+  const button = (tab: Page, name: string) => tab.getByRole('button', { name, exact: true });
+  await button(online, 'Sign out everywhere').click();
+  await button(online, 'Continue as guest').waitFor();
+  const writes: string[] = [];
+  const track = (req: import('playwright').Request) => {
+    if (new URL(req.url()).pathname.startsWith('/api/tasks') && req.method() !== 'GET')
+      writes.push(req.method());
+  };
+  offline.on('request', track);
+  try {
+    await offline.context().setOffline(false);
+    await button(offline, 'Continue as guest').waitFor();
+    if (writes.length) throw new Error('A revoked browser tried to upload queued work');
+    const response = await offline.request.get(new URL('/api/tasks', offline.url()).href);
+    if (response.status() !== 401) throw new Error('Old session still has task access');
+  } finally {
+    offline.off('request', track);
+  }
+}
+
+export async function signBackIn(tab: Page, user: Awaited<ReturnType<typeof account>>) {
+  await tab.getByLabel('Email', { exact: true }).fill(user.email);
+  await tab.getByLabel('Password', { exact: true }).fill(user.password);
+  await tab.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await tab.getByRole('button', { name: 'Sign out', exact: true }).waitFor();
 }
