@@ -1,4 +1,4 @@
-name: ToDo CI
+name: Taskforce CI
 
 on: [push, pull_request]
 

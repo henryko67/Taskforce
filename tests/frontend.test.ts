@@ -13,7 +13,7 @@ let session: Session;
 let page: Page;
 
 beforeAll(async () => {
-  directory = await mkdtemp(join(tmpdir(), 'todo-frontend-'));
+  directory = await mkdtemp(join(tmpdir(), 'taskforce-frontend-'));
   app = await launch({ directory });
   browser = await chromium.launch();
   session = await login(app.url);

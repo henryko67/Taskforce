@@ -10,7 +10,7 @@ let directory: string;
 let app: Awaited<ReturnType<typeof launch>>;
 
 beforeAll(async () => {
-  directory = await mkdtemp(join(tmpdir(), 'todo-limits-'));
+  directory = await mkdtemp(join(tmpdir(), 'taskforce-limits-'));
   app = await launch({ directory });
 }, 30000);
 

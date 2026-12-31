@@ -1,4 +1,4 @@
-# How the ToDo backend works
+# How the Taskforce backend works
 
 See the [PostgreSQL reference](database.md) for storage details and inspection queries.
 

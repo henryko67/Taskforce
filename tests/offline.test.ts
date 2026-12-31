@@ -15,7 +15,7 @@ let title: string;
 
 beforeAll(async () => {
   expect(process.env.FIREBASE_AUTH_EMULATOR_HOST).toBe('127.0.0.1:9099');
-  directory = await mkdtemp(join(tmpdir(), 'todo-offline-'));
+  directory = await mkdtemp(join(tmpdir(), 'taskforce-offline-'));
   app = await launch({ directory });
   browser = await chromium.launch();
 }, 30000);

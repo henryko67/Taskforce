@@ -1,4 +1,4 @@
-# ToDo · Taskforce
+# Taskforce
 
 Private account lists and browser-local guest tasks for exploring multi-agent development. Create a task with a
 priority, edit it, mark it complete or reopen it. Filter by status and use the

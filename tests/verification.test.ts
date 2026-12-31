@@ -34,7 +34,7 @@ async function links(email: string, type: 'VERIFY_EMAIL' | 'PASSWORD_RESET' = 'V
 
 async function access({ onTestFinished }: TestContext) {
   expect(process.env.FIREBASE_AUTH_EMULATOR_HOST).toBe('127.0.0.1:9099');
-  const directory = await mkdtemp(join(tmpdir(), 'todo-verification-'));
+  const directory = await mkdtemp(join(tmpdir(), 'taskforce-verification-'));
   onTestFinished(() => rm(directory, { recursive: true, force: true }));
   const app = await launch({ directory });
   onTestFinished(() => app.close());

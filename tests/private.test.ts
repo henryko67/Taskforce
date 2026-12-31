@@ -11,7 +11,7 @@ let directory: string;
 let app: Awaited<ReturnType<typeof launch>>;
 
 beforeAll(async () => {
-  directory = await mkdtemp(join(tmpdir(), 'todo-private-'));
+  directory = await mkdtemp(join(tmpdir(), 'taskforce-private-'));
   app = await launch({ directory });
 }, 30_000);
 

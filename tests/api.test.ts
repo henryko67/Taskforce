@@ -10,7 +10,7 @@ let directory: string;
 let app: Awaited<ReturnType<typeof launch>>;
 
 beforeAll(async () => {
-  directory = await mkdtemp(join(tmpdir(), 'todo-api-'));
+  directory = await mkdtemp(join(tmpdir(), 'taskforce-api-'));
   app = await launch({ directory });
   session = await login(app.url);
 }, 30_000);

@@ -14,7 +14,7 @@ const title = 'Read newspaper';
 const guest = 'Continue as guest';
 
 beforeAll(async () => {
-  directory = await mkdtemp(join(tmpdir(), 'todo-guest-'));
+  directory = await mkdtemp(join(tmpdir(), 'taskforce-guest-'));
   app = await launch({ directory });
   browser = await chromium.launch();
 }, 30_000);

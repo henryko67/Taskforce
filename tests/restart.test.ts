@@ -6,7 +6,7 @@ import { expect, test } from 'vitest';
 import { launch } from '../runtime.js';
 
 test('a saved edit survives stopping Express and PostgreSQL and reopening the same cluster', async () => {
-  const directory = await mkdtemp(join(tmpdir(), 'todo-restart-'));
+  const directory = await mkdtemp(join(tmpdir(), 'taskforce-restart-'));
   try {
     const first = await launch({ directory });
     let user: Awaited<ReturnType<typeof account>>;

@@ -1,4 +1,4 @@
-# ToDo team
+# Taskforce team
 
 The parent agent conducts the current milestone. Keep planning, contract design,
 implementation and review distinct. When the user asks to plan or set up the

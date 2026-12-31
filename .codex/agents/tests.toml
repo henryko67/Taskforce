@@ -1,7 +1,7 @@
 name = "tests"
 description = "Verify React behavior and Express and SQL integration with Vitest."
 developer_instructions = """
-Own tests/ in the assigned todo/tests checkout. Follow AGENTS.md.
+Own tests/ in the assigned Taskforce checkout on branch todo/tests. Follow AGENTS.md.
 Derive observable expectations from backend/openapi.yaml. Use Vitest with
 React Testing Library for user flows and Supertest for Express integration.
 Exercise each operation, invalid input, missing tasks, failure recovery and
