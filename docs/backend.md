@@ -69,42 +69,44 @@ its priority. A client can send this minimal request to the [API](../backend/ope
 ```http
 PATCH /api/tasks/57bb5289-8469-41c2-91c2-1457f9f90fc1 HTTP/1.1
 Content-Type: application/json
+If-Match: "3"
 
 {"priority":"high"}
 ```
 
 The example omits the required cookie, Origin and X-CSRF-Token. Express
 verifies them, checks UUID syntax, validates the supplied fields and locks
-the owner and session in one transaction. The task statement uses bound
-parameters for owner, ID, title, priority and completion in that order.
+the owner and session in one transaction. The sixth parameter comes from
+the quoted version the client saw when editing began.
 
 ```sql
 UPDATE tasks
 SET title = COALESCE($3, title),
     priority = COALESCE($4, priority),
-    completed = COALESCE($5, completed)
-WHERE owner_id = $1 AND id = $2
-RETURNING id, title, priority, completed, created_at AS "createdAt";
+    completed = COALESCE($5, completed),
+    version = version + 1
+WHERE owner_id = $1 AND id = $2 AND version = $6
+RETURNING id, title, priority, completed, version, created_at AS "createdAt";
 ```
 
-The driver sends omitted values as SQL NULL. `COALESCE` takes the first
-non-null value, so the row keeps its title and completion state. Explicit
-JSON null is invalid. Boolean false is a real value, which lets a user
-reopen a task. A missing row yields 404. Otherwise `RETURNING` gives Express
-the saved row for a 200 response without a second query.
+The driver sends omitted values as SQL NULL. `COALESCE` keeps those fields
+unchanged. Explicit JSON null is invalid. Boolean false reopens a task.
+This example returns version 4 if the row still has version 3. Testing the
+version in the write prevents a second client from updating that same version.
 
-**Concurrency boundary.** Two partial updates to different fields can preserve
-each other's changes. The React edit form currently sends both title and
-priority, so a stale form can still overwrite a newer title. A checkbox
-sends only completion. There is no version check for competing edits.
+PATCH and DELETE require a single strong quoted decimal version. A missing
+header returns 428 and a malformed value returns 400. If no row changes, an
+owner-scoped lookup distinguishes a stale version (412) from an absent or
+foreign task (404). The browser fetches the current list before offering a
+[choice of versions](task-behavior.md#conflict-resolution).
 
 ### What changes for the other routes?
 
-| Route                  | Database work                          | Reason                                                                                                              |
-| ---------------------- | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| POST /api/tasks        | INSERT with RETURNING                  | The database assigns ID, timestamp and initial completion state. The caller receives them in the 201 response.      |
-| GET /api/tasks         | SELECT ordered by creation time and ID | Stable ordering even when times match. Fetching every row suits a small list. A growing list would need pagination. |
-| DELETE /api/tasks/{id} | DELETE by ID, then inspect rowCount    | The affected row count distinguishes 204 from 404 without a separate existence check.                               |
+| Route                  | Database work                               | Reason                                                                                                              |
+| ---------------------- | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| POST /api/tasks        | INSERT with RETURNING                       | The database assigns ID, timestamp and initial completion state. The caller receives them in the 201 response.      |
+| GET /api/tasks         | SELECT ordered by creation time and ID      | Stable ordering even when times match. Fetching every row suits a small list. A growing list would need pagination. |
+| DELETE /api/tasks/{id} | Conditional DELETE by owner, ID and version | A matching version returns 204. A stale version leaves the task intact.                                             |
 
 The API validates each write even when a client bypasses React. SQL enforces
 constraints and the application scopes all private operations by owner.

@@ -30,5 +30,22 @@ and may identify a field.
 - Check a task to complete it. Uncheck to reopen. The All view includes both
   states. Active and Completed show only matching rows.
 - Delete from any view. Remove the row after the server confirms deletion.
-- New tasks retry automatically with the same request key. For an interrupted
-  edit or deletion, check the refreshed list before repeating the action.
+- New tasks retry automatically with the same request key. Edits and deletions
+  retry against the version you saw. Review any conflict before repeating the action.
+
+## Conflict resolution
+
+If a laptop changes medium priority to high while a phone saves low, the
+laptop shows both versions at reconnect. The comparison highlights differences
+in title, priority and completion. It appears even when the current filter
+would hide that task. Other tasks continue to sync.
+
+- **Keep mine** saves the complete local version against the reviewed server
+  version. A newer competing edit requires review again.
+- **Use server** discards the local draft and keeps the current server state.
+- If you deleted the task locally, **Keep mine** deletes the reviewed server
+  version. If someone deleted it remotely, **Keep mine** restores your edit
+  as a new task with a new UUID. **Use server** accepts the deletion.
+
+The same final values or two deletions converge without prompting. A conflict
+stays pending across reloads until the user decides or both versions agree.

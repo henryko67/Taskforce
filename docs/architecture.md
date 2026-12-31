@@ -40,14 +40,19 @@ and [browser storage](authentication.md#offline-creation).
 
 ## Completing a task
 
-1. The user selects a task's completion control. React marks the operation as
-   pending and prevents a duplicate submission for that task.
-2. The client sends the task ID and the desired completed state to Express.
-3. Express verifies the session, CSRF value and owner, changes that row
-   and publishes a revision in one transaction. A missing or foreign task
-   returns 404.
-4. React fetches a server-confirmed snapshot. Other authenticated devices
-   refetch after receiving the revision through SSE.
+1. React records the desired state in the encrypted [task cache](../frontend/src/task-cache.ts)
+   along with the original task and version. Repeated offline edits update the
+   same draft. A pending deletion supersedes those changes.
+2. After a session check and reconnect, a list read reconciles local drafts.
+   A matching result already on the server needs no write. Different task
+   versions with different values require [user review](task-behavior.md#conflict-resolution).
+3. Express validates the session, CSRF value and owner. The database compares
+   the version inside the write. The task change, account revision and SSE
+   notification commit together. Another writer can still race the user’s
+   choice, so even an explicit override checks the version just reviewed.
+4. Other authenticated devices refetch after the revision arrives. Browser
+   tabs share drafts through IndexedDB and send only change notifications.
+   Separate Web Locks serialize storage changes and uploads per account.
 
 ## Contract and integration
 

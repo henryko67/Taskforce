@@ -36,16 +36,20 @@ title. Restrict database access and define retention before production.
 
 The [schema SQL](../backend/migrations/001_tasks.sql) defines the columns.
 Every column is required in the stored row. The client supplies only title
-and priority on creation. Express supplies owner_id from the session. PostgreSQL fills the other three values.
+and priority on creation. Express supplies owner_id from the session. PostgreSQL fills the remaining fields.
+[Migration 005](../backend/migrations/005_task_version.sql) gives existing tasks
+version 1. Each task has its own version. The owner revision orders whole lists
+and can advance when an unrelated task changes.
 
-| SQL column | API field | PostgreSQL type | Default           | Meaning and constraints                                                                                                |
-| ---------- | --------- | --------------- | ----------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| id         | id        | uuid            | gen_random_uuid() | Primary key. Identifies the task even if its title changes.                                                            |
-| title      | title     | text            | None              | 1–200 characters with no leading or trailing ordinary spaces. Duplicate titles are allowed.                            |
-| priority   | priority  | text            | None              | CHECK allows exactly low, medium or high. Medium is a UI selection, not a database default.                            |
-| completed  | completed | boolean         | false             | True marks completion. Setting false reopens the task.                                                                 |
-| created_at | createdAt | timestamptz     | clock_timestamp() | Creation instant assigned when the row is inserted. Edits leave it unchanged. The API returns an ISO timestamp in UTC. |
-| owner_id   | internal  | uuid            | None              | Foreign key to owners.id. Never supplied by the browser.                                                               |
+| SQL column | API field | PostgreSQL type | Default           | Meaning and constraints                                                                     |
+| ---------- | --------- | --------------- | ----------------- | ------------------------------------------------------------------------------------------- |
+| id         | id        | uuid            | gen_random_uuid() | Primary key. Identifies the task even if its title changes.                                 |
+| title      | title     | text            | None              | 1–200 characters with no leading or trailing ordinary spaces. Duplicate titles are allowed. |
+| priority   | priority  | text            | None              | CHECK allows exactly low, medium or high. Medium is a UI selection, not a database default. |
+| completed  | completed | boolean         | false             | True marks completion. Setting false reopens the task.                                      |
+| version    | version   | integer         | 1                 | Positive. Increments on each successful PATCH. Required as If-Match on PATCH and DELETE.    |
+| created_at | createdAt | timestamptz     | clock_timestamp() | Creation instant assigned at insertion. Returned as UTC ISO time.                           |
+| owner_id   | internal  | uuid            | None              | Foreign key to owners.id. Never supplied by the browser.                                    |
 
 The primary key indexes id. The composite index covers owner_id, created_at DESC and id DESC. The list query orders by created_at descending, then id descending
 to break ties. A UUID tie-breaker provides consistent ordering without

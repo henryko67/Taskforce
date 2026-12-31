@@ -143,3 +143,24 @@ with the same idempotency key. A rejected attempt leaves the balance and time
 unchanged and returns HTTP 429 with a one-second Retry-After. The independent
 IP limiter can require a longer wait. Bulk guest import retains its own
 five-batch window because each request can contain hundreds of tasks.
+
+## ADR-014 · Optimistic edits with explicit conflict resolution
+
+Extending offline creation to edits requires retaining a confirmed snapshot.
+This supersedes the creation-only cache described in ADR-012. Use one integer
+version per task. A checksum needs a canonical encoding and an owner-wide
+revision would cause conflicts between unrelated tasks. Conditional writes
+also avoid relying on clocks across devices.
+
+Keep the original version through repeated offline edits. If values diverge
+after a version change, show both complete versions, including edits to
+different fields. Combining them silently could produce a state neither user
+intended. Identical outcomes require no further write. A restore after remote
+deletion uses the existing one-task import path to preserve completion and
+allocate a new ID. Reuse the restore UUID as both source and request key.
+The list snapshot acknowledges it through X-Restore-Keys and X-Restored-Keys,
+preventing duplicate display after a lost response.
+
+One encrypted record per owner keeps the snapshot and drafts consistent.
+Rewriting that record costs work proportional to list size. Revisit per-task
+storage and pagination before targeting large lists.

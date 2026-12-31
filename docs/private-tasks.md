@@ -110,13 +110,11 @@ local mode on logout or connection failure.
 Example: importing a local Buy milk into an account with Buy milk yields two
 distinct database UUIDs. Replaying the same import still leaves two rows.
 
-## Server-first account writes
+## Account writes and offline drafts
 
-React may show a pending indicator and keep a draft. Do not optimistically
-insert, edit, toggle or remove a saved row. Send the mutation first. On
-success reconcile by canonical UUID and revision, or fetch the latest list.
-A committed SSE refresh can arrive before the HTTP response. Never append
-a second copy or overwrite a newer snapshot with an older response.
+Creation normally tries the server first. Existing tasks use optimistic local
+edits with conditional PATCH and DELETE. See [conflict handling](task-behavior.md#conflict-resolution)
+and the [storage model](authentication.md#encrypted-snapshots-and-edits).
 
 Waiting for the server alone cannot prevent duplicate POSTs after a lost
 response. Disable repeat submission while pending and reuse a request key
@@ -172,11 +170,10 @@ tabs. Ignore responses from older session generations. On other devices
 process revocation events, 401s and session expiry the same way. Do not let
 the browser automatically reopen a revoked stream.
 
-An offline device cannot receive a remote logout instantly. Hide private
-content on disconnect, page hide or expired heartbeat lease and require fresh
-session validation before showing it again, including back/forward cache
-restores. Set an explicit visibility lease, initially 60 seconds for SSE
-with 20-second heartbeats. If logout cannot reach the server, say so and
+An offline device cannot receive a remote logout instantly. A previously
+authenticated open tab can access its encrypted list during disconnection.
+Recheck the session before syncing or restoring a page from browser history.
+If logout cannot reach the server, say so and
 retry revocation. Never report sign-out as complete while offline.
 
 ## Zero-billing constraint

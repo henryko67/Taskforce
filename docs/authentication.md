@@ -73,14 +73,14 @@ Task transactions advance an owner revision and publish a notification.
 [EventSource](../frontend/src/api.ts) carries revisions, never task titles.
 Authenticated GETs return the task list and X-Revision in a consistent snapshot.
 The client refreshes on newer revisions, reconnects and periodically reconciles.
-The browser hides synced account rows during connection loss.
+An already signed-in tab can keep working while disconnected. It cannot learn
+about a remote logout until it reconnects. A fresh page load, session check
+and sync require a connection. No background worker runs after the last tab closes.
 
 ## Offline creation
 
-An already signed-in tab can add tasks while disconnected. Only pending creates
-appear offline, marked **(not synced)**. Editing and completing them require
-confirmation. The app needs a connection for a fresh page load, session check
-and sync. No background worker runs after the last tab closes.
+Pending creates are read-only until the server assigns a UUID. Previously
+synced tasks remain editable. Both show **(not synced)** when changes are pending.
 
 [The outbox](../frontend/src/outbox.ts) holds up to 100 unsynced tasks per
 account in IndexedDB. AES-GCM binds each encrypted payload to the owner and
@@ -100,6 +100,21 @@ of 5 attempts per account per 60-second window. Each server process also limits
 each IP to 600 API requests per minute.
 These application limits bound writes. A public deployment still needs upstream
 traffic filtering for distributed floods.
+
+## Encrypted snapshots and edits
+
+A separate IndexedDB database, `taskforce-cache`, stores one encrypted snapshot
+and its edit and deletion drafts per owner. AES-GCM uses a fresh nonce for each
+save and binds the ciphertext to the owner and cache purpose. The account key
+is available in memory while signed in. Logout hides the data and leaves the
+encrypted records for recovery by the same account. Closing a tab or signing
+out does not discard offline work. This cannot protect an unlocked offline tab
+from someone with access to the device.
+
+If local storage fails, the server list remains readable. **Reset local cache**
+requires confirmation and removes this account's cached list, unsynced edits
+and pending deletions. It leaves pending creations and guest tasks alone.
+Refresh online to fetch the account list again.
 
 ## Browser data and guest imports
 

@@ -44,7 +44,7 @@ function conflict() {
   return page.getByRole('region', { name: /^Conflict for / });
 }
 async function device(identity: Session) {
-  const tab = await browser.newPage();
+  const tab = await (await browser.newContext()).newPage();
   tab.setDefaultTimeout(10000);
   await authenticate(tab.context(), identity);
   await tab.goto(app.url);

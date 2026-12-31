@@ -34,10 +34,14 @@ preserved in legacy_tasks without assigning them to the first account.
 
 ## Offline tasks and syncing
 
-In a signed-in tab, you can keep adding tasks while disconnected. Pending
-tasks appear across tabs with **(not synced)**. Leave a tab open or reopen
-Taskforce when online to sync them. A fresh page load requires a connection.
-Guest tasks stay in this browser until you confirm the import preview.
+A signed-in tab keeps an encrypted local copy of the list. Offline, you can
+add tasks and edit, complete, reopen or delete previously synced tasks.
+Changes marked **(not synced)** retry automatically. When two versions disagree,
+compare the highlighted differences and choose **Keep mine** or **Use server**.
+Each choice applies to the entire task. Identical results sync without a prompt.
+
+A fresh page load requires a connection. Guest tasks stay in this browser until
+you confirm the import preview.
 
 See [offline creation](docs/authentication.md#offline-creation) for local
 storage and logout behavior and [the backend guide](docs/backend.md#how-task-creation-is-throttled)
@@ -58,7 +62,10 @@ Reuse that key when retrying the same submission.
 | PATCH  | /api/tasks/{id} | 200 with the updated task         |
 | DELETE | /api/tasks/{id} | 204 without a body                |
 
-PATCH accepts any nonempty subset of title, priority and completed. See the
+PATCH and DELETE require a quoted task version such as `If-Match: "3"`.
+Read `version` from the task returned by GET, POST or PATCH. On HTTP 412,
+refresh the list and review the differences before retrying. PATCH accepts
+any nonempty subset of title, priority and completed. See the
 [OpenAPI contract](backend/openapi.yaml) and [validation rules](docs/task-behavior.md).
 
 ## Verification
@@ -84,6 +91,8 @@ normal data. The suites cover the following behaviors.
   verification, password recovery and single-use links in the emulator.
 - [Offline sync](tests/offline.test.ts) covers cross-tab recovery, lost responses,
   account changes and cleanup of confirmed tasks.
+- [Conflict handling](tests/offline-edits.test.ts) checks offline changes, competing
+  devices, interrupted responses, restoration, account isolation and cache recovery.
 - [Rate limits](tests/limits.test.ts) checks token refill, concurrent requests,
   account isolation, migration and guest import limits.
 - [Restart](tests/restart.test.ts) stops both Express and PostgreSQL and

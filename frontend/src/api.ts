@@ -1,3 +1,4 @@
+import { taskCache, type EditUpload } from './task-cache.js';
 import { outbox } from './outbox.js';
 export const priorities = ['low', 'medium', 'high'] as const;
 export type Priority = (typeof priorities)[number];
@@ -7,6 +8,11 @@ export interface Task {
   completed: boolean;
   priority: Priority;
   createdAt: string;
+  version?: number;
+  draft?: string;
+  deleting?: boolean;
+  restoring?: boolean;
+  conflict?: { base: Task; server: Task | null };
   pending?: boolean;
   syncError?: string;
 }
@@ -36,15 +42,18 @@ export function isTask(value: unknown): value is Task {
 export type Changes = Pick<Task, 'title' | 'priority'> | Pick<Task, 'completed'>;
 export type Write =
   | { kind: 'create'; title: string; priority: Priority; key: string }
-  | { kind: 'patch'; id: string; changes: Changes }
-  | { kind: 'delete'; id: string };
+  | { kind: 'patch'; task: Task; id: string; changes: Changes }
+  | { kind: 'delete'; task: Task; id: string };
 export interface Snapshot {
   tasks: Task[];
   revision: bigint;
   offline?: boolean;
+  cacheError?: string;
 }
 export interface Store {
-  discard?: (key: string) => Promise<void>;
+  resolve?: (task: Task, choice: 'mine' | 'server') => Promise<void>;
+  resetCache?: () => Promise<void>;
+  discard?: (key: string, draft?: string) => Promise<void>;
   read: () => Promise<Snapshot | null>;
   write: (op: Write) => Promise<void>;
   watch: (refresh: () => void, hide: () => void) => () => void;
@@ -74,14 +83,18 @@ export async function request(
   key?: string,
   signal?: AbortSignal,
   pending?: string[],
+  version?: number,
+  restores?: string[],
 ) {
   const response = await fetch('/api/' + path, {
     method,
     cache: 'no-store',
     signal,
     headers: {
+      ...(version !== undefined && { 'If-Match': '"' + version + '"' }),
       ...(csrf && { 'X-CSRF-Token': csrf }),
       ...(body && { 'Content-Type': 'application/json' }),
+      ...(restores?.length && { 'X-Restore-Keys': restores.join(',') }),
       ...(pending?.length && { 'X-Pending-Keys': pending.join(',') }),
       ...(key && { 'Idempotency-Key': key }),
     },
@@ -148,6 +161,7 @@ export function accountStore(
 ): Store {
   const owner = user.id;
   const queue = outbox(owner, user.outboxKey);
+  const cache = taskCache(owner, user.outboxKey, signal);
   let expected = 0n;
   let connected = false;
   let offline = !navigator.onLine;
@@ -161,10 +175,12 @@ export function accountStore(
     body?: object,
     key?: string,
     pending?: string[],
+    version?: number,
+    restores?: string[],
   ) {
     try {
       const timeout = AbortSignal.any([signal, AbortSignal.timeout(15000)]);
-      return await request(path, method, csrf, body, key, timeout, pending);
+      return await request(path, method, csrf, body, key, timeout, pending, version, restores);
     } catch (error) {
       if (error instanceof ApiError && [401, 403].includes(error.status)) expired();
       throw error;
@@ -178,6 +194,77 @@ export function accountStore(
       key,
     );
     if (!isTask(data)) throw new Error('Missing task confirmation.');
+  }
+
+  const upload: EditUpload = async (draft) => {
+    try {
+      const { title, priority, completed } = draft.local;
+      if (draft.restore) {
+        // The server deleted the original. Restore under a fresh ID only
+        // after explicit consent, reusing this token across lost responses.
+        const result = await call(
+          'tasks/import',
+          'POST',
+          { tasks: [{ sourceKey: draft.token, title, priority, completed }] },
+          draft.token,
+        );
+        if (!record(result.data) || result.data.imported !== 1)
+          throw new Error('Could not confirm recovery.');
+        return { saved: null };
+      }
+      const { data } = await call(
+        'tasks/' + encodeURIComponent(draft.base.id),
+        draft.deleting ? 'DELETE' : 'PATCH',
+        draft.deleting ? undefined : { title, priority, completed },
+        undefined,
+        undefined,
+        draft.base.version,
+      );
+      if (draft.deleting) return { saved: null };
+      if (!isTask(data) || data.id !== draft.base.id || !Number.isInteger(data.version))
+        throw new Error('Missing edit confirmation.');
+      return { saved: data };
+    } catch (error) {
+      signal.throwIfAborted();
+      const delay = Math.min(30000, 1000 * 2 ** (draft.attempts ?? 0));
+      if (error instanceof ApiError) {
+        if (error.status === 404 || error.status === 412) return { retry: 0 };
+        if ([400, 409, 413, 415, 422, 428].includes(error.status))
+          return { retry: 0, failure: error.message };
+        return { retry: Math.max(delay, error.retryAfter) };
+      }
+      return { retry: delay };
+    }
+  };
+  let editTimer: number | undefined;
+  let editBusy = false;
+  let showDraft = false;
+  let readRetry: number | undefined;
+  function retryRead(delay: number) {
+    if (readRetry !== undefined || !connected || signal.aborted) return;
+    readRetry = window.setTimeout(() => {
+      readRetry = undefined;
+      if (connected && !signal.aborted) refreshList();
+    }, delay);
+  }
+  function scheduleEdits(at: number) {
+    if (editBusy || !connected || signal.aborted) return;
+    clearTimeout(editTimer);
+    editTimer = window.setTimeout(
+      async () => {
+        if (!connected || signal.aborted) return;
+        editBusy = true;
+        try {
+          await cache.flush(upload);
+        } catch {
+          // The next read exposes storage failures without dropping drafts.
+        } finally {
+          editBusy = false;
+          if (connected && !signal.aborted) refreshList();
+        }
+      },
+      Math.max(0, at - Date.now()),
+    );
   }
 
   function schedule(ms: number) {
@@ -249,13 +336,36 @@ export function accountStore(
     }
   }
   return {
-    discard: (key) => queue.remove([key]),
+    async resolve(task, choice) {
+      if (!connected || !navigator.onLine) throw new Error('Reconnect to resolve this change.');
+      await cache.resolve(task, choice);
+      refreshList();
+    },
+    resetCache: cache.reset,
+    discard: (key, draft) => (draft ? cache.discard(draft) : queue.remove([key])),
     async read() {
       if (!connected && !offline) return null;
       const entries = await queue.rows().catch(() => []);
       const pending = await Promise.all(entries.map(queue.task));
       pending.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-      if (!connected) return { tasks: pending, offline: true, revision: expected };
+      const cacheError =
+        'Local edits are unavailable. Reconnect or check browser storage before resetting.';
+      async function cached() {
+        try {
+          const local = await cache.snapshot();
+          return { tasks: [...pending, ...local.tasks], offline: true, revision: local.revision };
+        } catch {
+          return { tasks: pending, offline: true, revision: expected, cacheError };
+        }
+      }
+      if (!connected) return cached();
+      if (showDraft) {
+        showDraft = false;
+        const local = await cache.snapshot();
+        retryRead(0);
+        return { tasks: [...pending, ...local.tasks], revision: local.revision };
+      }
+      const restoreKeys = await cache.restoreKeys().catch(() => []);
       let response;
       try {
         response = await call(
@@ -264,15 +374,22 @@ export function accountStore(
           undefined,
           undefined,
           entries.map((e) => e.key),
+          undefined,
+          restoreKeys,
         );
       } catch (error) {
-        if (signal.aborted || error instanceof ApiError) throw error;
-        schedule(1000);
-        return { tasks: pending, offline: true, revision: expected };
+        if (signal.aborted) throw error;
+        retryRead(error instanceof ApiError ? error.retryAfter || 5000 : 3000);
+        return cached();
       }
       const { data, headers } = response;
       const version = headers.get('X-Revision');
-      if (!Array.isArray(data) || !data.every(isTask) || !version || !/^[0-9]+$/.test(version))
+      if (
+        !Array.isArray(data) ||
+        !data.every((row) => isTask(row) && Number.isInteger(row.version)) ||
+        !version ||
+        !/^[0-9]+$/.test(version)
+      )
         throw new Error('Unable to verify the task list.');
       const revision = BigInt(version);
       if (!connected || revision < expected) return null;
@@ -282,13 +399,16 @@ export function accountStore(
       if (done.length) await queue.remove(done);
       const waiting = pending.filter((task) => !confirmed.has(task.id));
       if (waiting.some((task) => !task.syncError)) schedule(0);
-      return { tasks: [...waiting, ...data], revision };
+      try {
+        const restored = new Set(headers.get('X-Restored-Keys')?.split(','));
+        const local = await cache.snapshot(data, revision, restored);
+        if (local.next !== undefined) scheduleEdits(local.next);
+        return { tasks: [...waiting, ...local.tasks], revision: local.revision };
+      } catch {
+        return { tasks: [...waiting, ...data], revision, cacheError };
+      }
     },
     async write(op) {
-      if (op.kind === 'delete') {
-        await call('tasks/' + encodeURIComponent(op.id), 'DELETE');
-        return;
-      }
       if (op.kind === 'create') {
         let blockedUntil = connected ? queue.blockedUntil(await queue.rows().catch(() => [])) : 0;
         let delay = Math.max(0, blockedUntil - Date.now());
@@ -310,12 +430,14 @@ export function accountStore(
         schedule(delay);
         return;
       }
-      const { data } = await call('tasks/' + encodeURIComponent(op.id), 'PATCH', op.changes);
-      if (!isTask(data)) throw new Error('Check your tasks before retrying.');
+      await cache.edit(op);
+      // Render the encrypted draft immediately, even on a slow connection.
+      showDraft = connected;
     },
     watch(refresh, hide) {
       refreshList = refresh;
       const unsubscribe = queue.listen(refresh);
+      const unwatch = cache.listen(refresh);
       let source: EventSource | undefined;
       let lease: number;
       let reconnect: number;
@@ -325,6 +447,11 @@ export function accountStore(
       function blank() {
         connected = false;
         clearTimeout(timer);
+        clearTimeout(editTimer);
+        editTimer = undefined;
+        clearTimeout(readRetry);
+        readRetry = undefined;
+        showDraft = false;
         timer = undefined;
         generation++;
         source?.close();
@@ -415,6 +542,7 @@ export function accountStore(
         blank();
         clearInterval(interval);
         unsubscribe();
+        unwatch();
         window.removeEventListener('offline', disconnect);
         window.removeEventListener('online', connect);
         document.removeEventListener('visibilitychange', visibility);
