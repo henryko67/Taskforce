@@ -147,6 +147,17 @@ export class GuestListChanged extends Error {
   }
 }
 
+// A confirmed import may still need its retry key after a lost response.
+export async function discardGuest(offer?: NonNullable<ReturnType<typeof buildPreview>>) {
+  const removed = await transact((list) => {
+    if (!list || list.pending) return [list, false];
+    if (offer && (offer.generation !== list.generation || offer.revision !== list.revision))
+      throw new GuestListChanged(buildPreview(list));
+    return [undefined, true];
+  });
+  if (removed) broadcast('local');
+}
+
 export async function transfer(
   offer: NonNullable<ReturnType<typeof buildPreview>>,
   owner: string,

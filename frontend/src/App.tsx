@@ -29,7 +29,7 @@ import {
 } from './api.js';
 import { Conflict } from './Conflict.js';
 import { Access, ImportOffer, type Account } from './Access.js';
-import { broadcast, listen } from './guest.js';
+import { broadcast, discardGuest, listen } from './guest.js';
 import runner from './runner.svg';
 
 const filters = ['All', 'Active', 'Completed'];
@@ -707,7 +707,22 @@ function signoutFence() {
 export function App() {
   const [screen, setScreen] = useState<Screen>({ kind: 'loading' });
   const controller = useRef(new AbortController());
-  const pending = useRef<{ csrf?: string; all: boolean; marker: string } | null>(null);
+  const [guestWarning, setGuestWarning] = useState(false);
+  async function clearGuest() {
+    try {
+      await discardGuest();
+      setGuestWarning(false);
+    } catch {
+      // Storage failures must never prevent server-side session revocation.
+      setGuestWarning(true);
+    }
+  }
+  const pending = useRef<{
+    csrf?: string;
+    all: boolean;
+    marker: string;
+    cleanup?: Promise<void>;
+  } | null>(null);
   function clear() {
     controller.current.abort();
     controller.current = new AbortController();
@@ -738,7 +753,7 @@ export function App() {
           } catch {
             /* In-memory logout still works when storage is blocked. */
           }
-          pending.current = { csrf: account.csrf, all, marker };
+          pending.current = { csrf: account.csrf, all, marker, cleanup: clearGuest() };
           void logout();
         },
       },
@@ -773,6 +788,7 @@ export function App() {
         return;
       }
     }
+    await target.cleanup;
     if (pending.current === target) {
       if (signoutFence() === target.marker) localStorage.removeItem(fenceKey);
       pending.current = null;
@@ -847,6 +863,9 @@ export function App() {
           </div>
         </div>
       </header>
+      {guestWarning && screen.kind === 'access' && (
+        <p role="alert">Could not clear guest storage. Guest tasks may still be on this browser.</p>
+      )}
       {screen.kind === 'access' ? (
         <Access
           signal={controller.current.signal}

@@ -13,7 +13,7 @@ Other browsers, profiles and devices remain signed in.
 A signed-in user sees a private account list shared across their authenticated
 devices. If this browser has local tasks, offer an optional import showing the
 destination account and the tasks to be imported. Signing in or registering alone must
-never transmit local task data. Declining leaves the local list intact.
+never transmit local task data. Choosing **No** deletes the reviewed list locally. Signing out also deletes an unanswered list.
 
 ## Session choice
 
@@ -154,7 +154,7 @@ Password changes are detected on subsequent Firebase status checks.
 Check session validity inside write transactions before authorizing changes.
 
 Explicitly opening guest mode after a successful migration starts empty.
-Only an unimported list can be reopened deliberately.
+An accepted import awaiting confirmation stays locked for reconciliation.
 
 Immediately blank the initiating UI, discard drafts and in-memory task state,
 abort pending fetches and close EventSource. Broadcast a reset across local
@@ -209,7 +209,7 @@ no guest key or draft in either tab and no extra row on retry. Log out in A.
 Verify A and B show no tasks, including after Back, reload and explicitly
 reopening local mode. A different authenticated browser stays signed in.
 Repeat with a lost acknowledgement and verify the pending list stays hidden
-until reconciliation. Declined imports must remain local and recoverable.
+until reconciliation. Declined lists must be removed without uploading tasks.
 
 ## References
 

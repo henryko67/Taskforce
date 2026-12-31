@@ -169,7 +169,11 @@ Taskforce uses localStorage for the theme and an outstanding logout marker.
 Its derived session tag cannot authorize a request. Taskforce stores no
 credentials or task contents there or in sessionStorage.
 [IndexedDB](../frontend/src/guest.ts) holds one local list and any pending
-import marker. Anyone sharing that profile can open an unimported list.
+import marker. Anyone sharing that profile can open a guest list before sign-in.
+Choosing **No** deletes the reviewed list. Explicitly signing out in this
+browser also deletes an unanswered list. Both actions preserve pending imports.
+Automatic expiry, session rotation and revocation from another device do not
+delete guest data on this browser.
 A guest can work without a server after the application loads. An initial
 session check may contact Express. Guest task contents never leave the browser
 before confirmation.

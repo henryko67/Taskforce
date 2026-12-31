@@ -1,6 +1,7 @@
 import { useEffect, useState, type SubmitEvent } from 'react';
 import { ApiError, session, type Store } from './api.js';
 import {
+  discardGuest,
   inspectGuest,
   GuestListChanged,
   listen,
@@ -257,6 +258,22 @@ export function ImportOffer({
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(false);
   const [retry, setRetry] = useState(false);
+  const [discarding, setDiscarding] = useState(false);
+  async function decline(info: Offer) {
+    setDiscarding(true);
+    setError('');
+    try {
+      await discardGuest(info);
+      setOffer(null);
+    } catch (err) {
+      if (err instanceof GuestListChanged) {
+        setOffer(err.preview);
+        setError('Guest tasks changed. Review the updated list before deleting.');
+      } else setError('Could not delete guest tasks. Please try again.');
+    } finally {
+      setDiscarding(false);
+    }
+  }
   async function send(info: Offer) {
     setBusy(true);
     setError('');
@@ -330,6 +347,9 @@ export function ImportOffer({
       <p>
         Import {offer.tasks.length} guest {offer.tasks.length === 1 ? 'task' : 'tasks'} into{' '}
         <strong>{account.user.email}</strong>? After import the local copy will be removed.
+        {!retry &&
+          !offer.owner &&
+          ' Choosing No or signing out without importing permanently deletes these guest tasks.'}
       </p>
       <ul
         className="preview"
@@ -349,12 +369,12 @@ export function ImportOffer({
       </ul>
       {error && <p role="alert">{error}</p>}
       <div className="line">
-        <button disabled={busy} className="primary" onClick={() => send(offer)}>
+        <button disabled={busy || discarding} className="primary" onClick={() => send(offer)}>
           {busy ? 'Importing…' : retry ? 'Retry import' : 'Import tasks'}
         </button>
         {!retry && !offer.owner && (
-          <button disabled={busy} onClick={() => setOffer(null)}>
-            Not now
+          <button disabled={busy || discarding} onClick={() => decline(offer)}>
+            {discarding ? 'Deleting…' : 'No'}
           </button>
         )}
       </div>

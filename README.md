@@ -40,8 +40,8 @@ Changes marked **(not synced)** retry automatically. When two versions disagree,
 compare the highlighted differences and choose **Keep mine** or **Use server**.
 Each choice applies to the entire task. Identical results sync without a prompt.
 
-A fresh page load requires a connection. Guest tasks stay in this browser until
-you confirm the import preview.
+A fresh page load requires a connection. Guest tasks stay local until you approve import.
+Choosing **No** or signing out without accepting permanently deletes the guest list.
 
 See [offline creation](docs/authentication.md#offline-creation) for local
 storage and logout behavior and [the backend guide](docs/backend.md#how-task-creation-is-throttled)

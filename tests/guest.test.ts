@@ -78,7 +78,7 @@ async function localState(tab: Page) {
   });
 }
 
-test('guest changes stay local and declining an import preserves them', async () => {
+test('guest changes stay local and declining an import deletes them across tabs', async () => {
   const traffic: string[] = [];
   page.on('request', (req) => {
     if (
@@ -94,13 +94,56 @@ test('guest changes stay local and declining an import preserves them', async ()
   expect(traffic).toEqual([]);
   const user = await account();
   await enterAccount(user);
-  await button(page, 'Not now').click();
+  const tab = await page.context().newPage();
+  await tab.goto(app.url);
+  await button(tab, 'No').waitFor();
+  await button(page, 'No').click();
+  for (const current of [page, tab])
+    await button(current, 'Import tasks').waitFor({ state: 'hidden' });
+  expect(await localState(page)).toBe('absent');
   await input(page).waitFor();
   expect(await rows(page).count()).toBe(0);
   expect(traffic.some((url) => url.endsWith('/tasks/import'))).toBe(false);
   await button(page, 'Sign out').click();
   await button(page, guest).click();
-  await page.getByRole('checkbox', { name: title, checked: true }).waitFor();
+  await input(page).waitFor();
+  expect(await rows(page).count()).toBe(0);
+}, 30000);
+
+test.each(['Sign out', 'Sign out everywhere'])(
+  '%s removes an unanswered guest offer without uploading',
+  async (action) => {
+    await createGuest();
+    let imports = 0;
+    page.on('request', (req) => {
+      if (req.url().endsWith('/tasks/import')) imports++;
+    });
+    await enterAccount(await account());
+    expect(await localState(page)).toBe('active');
+    await button(page, action).click();
+    await button(page, guest).waitFor();
+    expect(await localState(page)).toBe('absent');
+    expect(imports).toBe(0);
+    await page.reload();
+    await button(page, guest).click();
+    await input(page).waitFor();
+    expect(await rows(page).count()).toBe(0);
+  },
+  30000,
+);
+
+test('automatic session expiry preserves an unanswered guest list', async () => {
+  await createGuest();
+  const user = await account();
+  await enterAccount(user);
+  await input(page).waitFor();
+  await app.pool.query(
+    "UPDATE sessions SET expires_at=now()-interval '1 second' WHERE owner_id IN (SELECT id FROM owners WHERE email=$1)",
+    [user.email],
+  );
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await button(page, guest).click();
+  await rows(page).waitFor();
 }, 30000);
 
 test('explicit transfer clears both tabs and normal logout leaves another browser signed in', async () => {
@@ -153,35 +196,47 @@ test('explicit transfer clears both tabs and normal logout leaves another browse
   await rows(other).nth(1).waitFor();
 }, 45000);
 
-test('a lost import acknowledgement freezes the list until reload reconciles the same batch', async () => {
-  await createGuest();
-  const user = await account();
-  await enterAccount(user);
-  const keys: string[] = [];
-  page.on('request', (req) => {
-    if (req.url().endsWith('/api/tasks/import')) keys.push(req.headers()['idempotency-key']);
-  });
-  await page.route(
-    '**/api/tasks/import',
-    async (route) => {
-      await route.fetch();
-      await route.abort('failed');
-    },
-    { times: 1 },
-  );
-  await button(page, 'Import tasks').click();
-  await button(page, 'Retry import').waitFor();
-  expect(await localState(page)).toBe('pending');
-  await page.reload();
-  await rows(page).waitFor();
-  await expect.poll(() => localState(page), { timeout: 5000 }).toBe('absent');
-  expect(keys).toHaveLength(2);
-  expect(keys[0]).toBeTruthy();
-  expect(keys[1]).toBe(keys[0]);
-  const session = await login(app.url, user);
-  const list = await client(session).get('/api/tasks').expect(200);
-  expect(list.body).toEqual([expect.objectContaining({ title })]);
-}, 30000);
+test.each(['reload', 'sign out'])(
+  'a lost import acknowledgement survives %s and reconciles the same batch',
+  async (action) => {
+    await createGuest();
+    const user = await account();
+    await enterAccount(user);
+    const keys: string[] = [];
+    page.on('request', (req) => {
+      if (req.url().endsWith('/api/tasks/import')) keys.push(req.headers()['idempotency-key']);
+    });
+    await page.route(
+      '**/api/tasks/import',
+      async (route) => {
+        await route.fetch();
+        await route.abort('failed');
+      },
+      { times: 1 },
+    );
+    await button(page, 'Import tasks').click();
+    await button(page, 'Retry import').waitFor();
+    expect(await localState(page)).toBe('pending');
+    if (action === 'reload') await page.reload();
+    else {
+      await button(page, 'Sign out').click();
+      await button(page, guest).waitFor();
+      expect(await localState(page)).toBe('pending');
+      await page.getByLabel('Email', { exact: true }).fill(user.email);
+      await page.getByLabel('Password', { exact: true }).fill(user.password);
+      await button(page, 'Sign in').click();
+    }
+    await rows(page).waitFor();
+    await expect.poll(() => localState(page), { timeout: 5000 }).toBe('absent');
+    expect(keys).toHaveLength(2);
+    expect(keys[0]).toBeTruthy();
+    expect(keys[1]).toBe(keys[0]);
+    const session = await login(app.url, user);
+    const list = await client(session).get('/api/tasks').expect(200);
+    expect(list.body).toEqual([expect.objectContaining({ title })]);
+  },
+  30000,
+);
 
 test('the import preview lists every duplicate with its priority and completion state before sending', async () => {
   await page.setViewportSize({ width: 360, height: 780 });
