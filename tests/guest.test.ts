@@ -183,3 +183,78 @@ test('a lost import acknowledgement freezes the list until reload reconciles the
   const list = await client(session).get('/api/tasks').expect(200);
   expect(list.body).toEqual([expect.objectContaining({ title })]);
 }, 30000);
+
+test('the import preview lists every duplicate with its priority and completion state before sending', async () => {
+  await page.setViewportSize({ width: 360, height: 780 });
+  await createGuest();
+  await rows(page).click();
+  await page.getByRole('checkbox', { name: title, checked: true }).waitFor();
+  await input(page).fill(title);
+  await page.getByRole('combobox', { name: 'Priority', exact: true }).selectOption('high');
+  await button(page, 'Add task').click();
+  await rows(page).nth(1).waitFor();
+  const imports: string[] = [];
+  page.on('request', (req) => {
+    if (req.url().endsWith('/tasks/import')) imports.push(req.method());
+  });
+  await enterAccount(await account());
+  const list = page.getByRole('list', { name: 'Tasks to import' });
+  await list.waitFor();
+  const labels = await list.getByRole('listitem').allInnerTexts();
+  expect(labels).toHaveLength(2);
+  expect(labels.every((label) => label.includes(title))).toBe(true);
+  expect(labels.some((label) => /medium/i.test(label) && /completed/i.test(label))).toBe(true);
+  expect(labels.some((label) => /high/i.test(label) && /active/i.test(label))).toBe(true);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
+  expect(imports).toEqual([]);
+  await button(page, 'Import tasks').click();
+  await rows(page).nth(1).waitFor();
+  expect(imports).toEqual(['POST']);
+  expect(
+    await rows(page).evaluateAll(
+      (items) => items.filter((el) => (el as HTMLInputElement).checked).length,
+    ),
+  ).toBe(1);
+}, 30000);
+
+test('a changed local snapshot requires review before import', async () => {
+  await createGuest();
+  await enterAccount(await account());
+  const preview = page.getByRole('list', { name: 'Tasks to import' });
+  await preview.getByText(title, { exact: true }).waitFor();
+  // Simulate a committed write whose cross-tab notification has not yet arrived.
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve, reject) => {
+        const open = indexedDB.open('taskforce-local');
+        open.onerror = () => reject(open.error);
+        open.onsuccess = () => {
+          const db = open.result;
+          const tx = db.transaction('lists', 'readwrite');
+          tx.oncomplete = () => {
+            db.close();
+            resolve();
+          };
+          tx.onabort = () => reject(tx.error);
+          const store = tx.objectStore('lists');
+          const read = store.get('guest');
+          read.onsuccess = () => {
+            const list = read.result;
+            list.tasks[0].title = 'Revised task';
+            list.revision += 1n;
+            store.put(list, 'guest');
+          };
+        };
+      }),
+  );
+  let sent = 0;
+  page.on('request', (req) => {
+    if (req.url().endsWith('/tasks/import')) sent++;
+  });
+  await button(page, 'Import tasks').click();
+  await preview.getByText('Revised task', { exact: true }).waitFor();
+  expect(sent).toBe(0);
+  await button(page, 'Import tasks').click();
+  await page.getByRole('checkbox', { name: 'Revised task' }).waitFor();
+  expect(sent).toBe(1);
+}, 30000);

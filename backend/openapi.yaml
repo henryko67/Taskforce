@@ -11,8 +11,8 @@ paths:
   /api/identity:
     post:
       operationId: identity
-      summary: Sign in, request registration verification or send a password reset. Verification and
-        reset return a null token.
+      summary: Register, sign in, resend verification or request a password reset
+      description: Registration sends the first email. Login never resends automatically. Use resend with the same credentials only after the user requests it.
       security: []
       requestBody:
         required: true
@@ -32,6 +32,7 @@ paths:
                       enum:
                         - login
                         - register
+                        - resend
                     email:
                       type: string
                       format: email
@@ -54,9 +55,7 @@ paths:
                       format: email
       responses:
         '200':
-          description:
-            Sign in, request registration verification or send a password reset. Verification
-            and reset return a null token.
+          description: Verified login returns an ID token. Registration, resend and reset return a null token.
           content:
             application/json:
               schema:
@@ -71,7 +70,14 @@ paths:
         '400':
           $ref: '#/components/responses/Invalid'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          description: Invalid origin or CSRF token (FORBIDDEN), or valid credentials but email verification pending (EMAIL_NOT_VERIFIED).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                code: EMAIL_NOT_VERIFIED
+                message: Verify your email before signing in.
         '415':
           $ref: '#/components/responses/Media'
         '429':

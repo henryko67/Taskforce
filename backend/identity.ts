@@ -72,7 +72,8 @@ export const identity: RequestHandler = async (req, res) => {
     res.json({ idToken: null });
     return;
   }
-  if (intent !== 'login' && intent !== 'register') invalid('Choose a valid sign-in action.');
+  if (intent !== 'login' && intent !== 'register' && intent !== 'resend')
+    invalid('Choose a valid sign-in action.');
   if (
     typeof password !== 'string' ||
     !password ||
@@ -86,7 +87,17 @@ export const identity: RequestHandler = async (req, res) => {
     returnSecureToken: true,
   });
   if (!idToken) invalid('Could not sign in.');
-  if (intent === 'register' || !(await call('lookup', { idToken })).users?.[0]?.emailVerified) {
+  // Check credentials first so account status cannot be looked up by address.
+  if (intent !== 'register') {
+    const user = (await call('lookup', { idToken })).users?.[0];
+    if (!user)
+      throw new HttpError(503, 'UNAVAILABLE', 'Could not check your account. Try again later.');
+    if (!user.emailVerified && intent === 'login')
+      throw new HttpError(403, 'EMAIL_NOT_VERIFIED', 'Verify your email before signing in.');
+    if (user.emailVerified && intent === 'resend')
+      invalid('This email is already verified. Sign in to continue.');
+  }
+  if (intent === 'register' || intent === 'resend') {
     await call('sendOobCode', { requestType: 'VERIFY_EMAIL', idToken });
     res.json({ idToken: null });
     return;

@@ -90,8 +90,9 @@ the application level. Browser storage does not promise forensic erasure.
 ## Email action links
 
 For live accounts, open the newest verification email, complete the confirmation
-on Firebase's hosted page and return to sign in. Signing in with an unverified
-address sends another verification email. For password resets, request a new
+on Firebase's hosted page and return to sign in. A correct password with an unverified email returns HTTP 403 and
+`EMAIL_NOT_VERIFIED`. Choose **Resend verification email** to request another
+link. Failed sign-ins do not automatically send email. For password resets, request a new
 link from Forgot password. Existing links do not change when configuration
 changes. Never paste an action link into a support ticket or application form.
 
