@@ -19,10 +19,16 @@ and may identify a field.
 
 ## User flows
 
-- Add a task from any view to return to All. A failed request preserves the draft.
+- Adding a task returns to All. Validation failures leave the draft editable.
+- In an open signed-in tab, a disconnected submission, lost response or HTTP 429
+  queues the new task in IndexedDB. It appears as **(not synced)** until the
+  server confirms it. Pending tasks are read-only. If a pending entry becomes
+  unreadable or the server permanently rejects it, confirm **Discard** to remove
+  the local copy. See [offline creation](authentication.md#offline-creation).
 - Edit the title or priority from the row menu. Cancel discards the draft.
   Saving retains the task ID, creation time and completion state.
 - Check a task to complete it. Uncheck to reopen. The All view includes both
   states. Active and Completed show only matching rows.
 - Delete from any view. Remove the row after the server confirms deletion.
-- After an uncertain network failure, reload the list before repeating a write.
+- New tasks retry automatically with the same request key. For an interrupted
+  edit or deletion, check the refreshed list before repeating the action.

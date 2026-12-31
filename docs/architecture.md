@@ -17,6 +17,27 @@ See [How the backend works](backend.md) for the startup sequence, a worked PATCH
 | Vitest, Playwright and Supertest | Tests     | Check user interactions, API behavior and persistence against an isolated database  |
 | Shared tooling and integration   | Conductor | Coordinate dependencies, review contract changes and verify the assembled app       |
 
+## Creating a task across tabs
+
+```mermaid
+flowchart TD
+  A[Add task] --> B{Signed in?}
+  B -->|No| G[Guest list in IndexedDB]
+  B -->|Yes| C{Connected?}
+  C -->|Yes| D[POST with request UUID]
+  C -->|No| E[Encrypted pending task in IndexedDB]
+  D -->|Confirmed| F[Refresh server list and notify other devices]
+  D -->|Network failure or 429| E
+  E --> H[After reconnect or retry delay, check session and receipts]
+  H -->|Already committed| I[Remove local copy]
+  H -->|Outstanding| D
+  F -->|If queued| I
+```
+
+Guest imports require explicit confirmation. Account retries reuse the original
+request UUID. See [the token bucket](backend.md#how-task-creation-is-throttled)
+and [browser storage](authentication.md#offline-creation).
+
 ## Completing a task
 
 1. The user selects a task's completion control. React marks the operation as

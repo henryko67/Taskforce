@@ -4,8 +4,8 @@ See the [PostgreSQL reference](database.md) for storage details and inspection q
 
 Start with two questions. **Who owns the database connection?** The runtime
 creates one pool per application launch and closes it on shutdown. **Who
-decides whether an edit is valid?** Express checks the request before it
-borrows a connection. PostgreSQL enforces the table constraints on every write.
+decides whether an edit is valid?** Express checks the session against PostgreSQL, then validates
+the edit before opening the task transaction. PostgreSQL enforces the table constraints on every write.
 
 ## Read the code in startup order
 
@@ -109,6 +109,28 @@ sends only completion. There is no version check for competing edits.
 The API validates each write even when a client bypasses React. SQL enforces
 constraints and the application scopes all private operations by owner.
 [OpenAPI](../backend/openapi.yaml) documents the routes. The handlers enforce them.
+
+## How task creation is throttled
+
+After the IP and session checks, [the limiter](../backend/task-limit.ts)
+charges one token for each admitted POST to `/api/tasks`. All sessions for
+the same account draw from one PostgreSQL row. The balance starts at 20.
+Calculate available credit as the smaller of 20 and the stored balance plus
+elapsed seconds. If at least one token is available, subtract one and save
+the new balance and timestamp atomically.
+
+For example, spending the last token at 10:00:00 leaves 0. At 10:00:00.750
+the account has 0.75 tokens, so Express returns HTTP 429 with `Retry-After: 1`.
+The rejection leaves the timestamp untouched. A retry one second later has
+1.75 tokens available and leaves 0.75 after admission.
+
+The limiter runs before task validation and receipt lookup. A retried POST
+spends a token even if its receipt already exists. After a lost response,
+the client can send pending request UUIDs in `X-Pending-Keys` on GET
+`/api/tasks`. Express returns committed keys in `X-Confirmed-Keys` from the
+same snapshot. This avoids replaying confirmed requests and preserves
+intentional duplicate titles. See [the database reference](database.md)
+and [the design rationale](decisions.md).
 
 ## Why use a pool instead of one persistent connection?
 
