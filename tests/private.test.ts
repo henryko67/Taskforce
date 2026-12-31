@@ -1,3 +1,5 @@
+import { once } from 'node:events';
+import { createServer, createConnection } from 'node:net';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -330,4 +332,34 @@ test('only the owner can reconcile a committed restore even after another deleti
   expect(deleted.body).toEqual([]);
   await client(owner).get(tasks).set('X-Restore-Keys', 'invalid').expect(400);
   await client(owner).get(tasks).set('X-Restore-Keys', Array(101).fill(key).join(',')).expect(400);
+});
+
+test('the application port refuses IPv6 loopback on IPv6-capable hosts', async (context) => {
+  // Establish a working control connection first. Only the control can skip.
+  const control = createServer((socket) => socket.end());
+  async function probe(port: number) {
+    const socket = createConnection({ host: '::1', port });
+    try {
+      await once(socket, 'connect', { signal: AbortSignal.timeout(2000) });
+    } finally {
+      socket.destroy();
+    }
+  }
+  try {
+    control.listen(0, '::1');
+    await once(control, 'listening');
+    const address = control.address();
+    if (!address || typeof address === 'string') throw new Error('Missing IPv6 control address');
+    await probe(address.port);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code && ['EAFNOSUPPORT', 'EADDRNOTAVAIL', 'EPROTONOSUPPORT', 'ENETUNREACH'].includes(code))
+      return context.skip('IPv6 loopback unavailable: ' + code);
+    throw error;
+  } finally {
+    if (control.listening) control.close();
+  }
+  await expect(probe(Number(new URL(app.url).port))).rejects.toMatchObject({
+    code: 'ECONNREFUSED',
+  });
 });
