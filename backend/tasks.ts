@@ -5,7 +5,7 @@ import { transaction } from './db.js';
 import { hash, HttpError, invalid, validBody } from './http.js';
 import { digest, lockSession } from './session.js';
 
-const columns = 'id, title, priority, completed, created_at AS "createdAt"';
+const columns = 'id, title, priority, completed, version, created_at AS "createdAt"';
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 type TaskInput = { title?: string; priority?: 'low' | 'medium' | 'high'; completed?: boolean };
@@ -131,7 +131,9 @@ async function save(pool: Pool, req: Request, id: string, batch: boolean) {
     );
     if (receipt) {
       if (receipt.fingerprint !== fingerprint) conflict();
-      return receipt.result;
+      // Create receipts from before versioning still describe the original
+      // creation, even if the task has since changed or been deleted.
+      return batch ? receipt.result : { version: 1, ...receipt.result };
     }
     const result = Array.isArray(input)
       ? await importTasks(client, id, input)
@@ -142,6 +144,16 @@ async function save(pool: Pool, req: Request, id: string, batch: boolean) {
     );
     return result;
   });
+}
+
+function requiredVersion(req: Request): number {
+  const tag = req.get('If-Match');
+  if (tag === undefined)
+    throw new HttpError(428, 'PRECONDITION_REQUIRED', 'Send the task version in If-Match.');
+  const match = /^"([1-9][0-9]{0,9})"$/.exec(tag);
+  if (!match || Number(match[1]) > 2147483647)
+    invalid('Expected a single quoted positive task version in If-Match.');
+  return Number(match[1]);
 }
 
 export function tasks(app: Express, pool: Pool) {
@@ -194,17 +206,36 @@ export function tasks(app: Express, pool: Pool) {
 
   async function update(req: Request, res: import('express').Response) {
     const id: string = res.locals.ownerId;
+    const version = requiredVersion(req);
     const values = req.method === 'PATCH' ? parseTask(req.body, 'edit') : null;
     const task = await transaction(pool, async (client) => {
       await lockSession(client, id, digest(req));
       const result = values
         ? await client.query(
             `UPDATE tasks SET title=COALESCE($3,title),priority=COALESCE($4,priority),
-          completed=COALESCE($5,completed) WHERE owner_id=$1 AND id=$2 RETURNING ` + columns,
-            [id, req.params.id, values.title, values.priority, values.completed],
+          completed=COALESCE($5,completed),version=version+1
+          WHERE owner_id=$1 AND id=$2 AND version=$6 RETURNING ` + columns,
+            [id, req.params.id, values.title, values.priority, values.completed, version],
           )
-        : await client.query('DELETE FROM tasks WHERE owner_id=$1 AND id=$2', [id, req.params.id]);
-      if (!result.rowCount) throw new HttpError(404, 'NOT_FOUND', 'Task not found.');
+        : await client.query('DELETE FROM tasks WHERE owner_id=$1 AND id=$2 AND version=$3', [
+            id,
+            req.params.id,
+            version,
+          ]);
+      if (!result.rowCount) {
+        // lockSession holds the owner lock through both the conditional write
+        // and this check. A foreign task must look identical to a missing one.
+        const owned = await client.query('SELECT 1 FROM tasks WHERE owner_id=$1 AND id=$2', [
+          id,
+          req.params.id,
+        ]);
+        if (!owned.rowCount) throw new HttpError(404, 'NOT_FOUND', 'Task not found.');
+        throw new HttpError(
+          412,
+          'PRECONDITION_FAILED',
+          'This task changed. Review the latest version.',
+        );
+      }
       await changed(client, id);
       return result.rows[0];
     });

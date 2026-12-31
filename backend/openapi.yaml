@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Private tasks
-  version: 2.0.0
+  version: 3.0.0
   description: Sign in through the app, then open /docs on the same origin. Run GET /api/session and
     copy csrf to X-CSRF-Token on each write. Browsers send the HttpOnly cookie and Origin automatically.
     Other clients must preserve cookies and send the exact scheme and host including port. Refresh csrf
@@ -301,6 +301,14 @@ paths:
         - $ref: '#/components/parameters/Key'
   /api/tasks/{id}:
     parameters:
+      - name: If-Match
+        in: header
+        required: true
+        description: Send the current task version as one strong quoted decimal tag (1 to 2147483647). Refresh the list on stale writes.
+        schema:
+          type: string
+          pattern: '^"([1-9][0-9]{0,9})"$'
+          example: '"1"'
       - name: id
         in: path
         required: true
@@ -328,7 +336,7 @@ paths:
                   example: true
       responses:
         '200':
-          description: Updated task
+          description: Updated task with its version incremented by one
           content:
             application/json:
               schema:
@@ -338,6 +346,7 @@ paths:
                 title: Buy milk
                 priority: medium
                 completed: true
+                version: 2
                 createdAt: '2026-12-30T09:00:00.000Z'
         '400':
           $ref: '#/components/responses/Invalid'
@@ -347,8 +356,12 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/Missing'
+        '412':
+          $ref: '#/components/responses/StaleVersion'
         '415':
           $ref: '#/components/responses/Media'
+        '428':
+          $ref: '#/components/responses/VersionRequired'
         '429':
           $ref: '#/components/responses/Limited'
         '500':
@@ -370,6 +383,10 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/Missing'
+        '412':
+          $ref: '#/components/responses/StaleVersion'
+        '428':
+          $ref: '#/components/responses/VersionRequired'
         '429':
           $ref: '#/components/responses/Limited'
         '500':
@@ -500,7 +517,13 @@ components:
         - priority
         - completed
         - createdAt
+        - version
       properties:
+        version:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+          description: Starts at 1. Every successful PATCH increments this value.
         id:
           type: string
           format: uuid
@@ -520,6 +543,7 @@ components:
         title: Buy milk
         priority: medium
         completed: false
+        version: 1
         createdAt: '2026-12-30T09:00:00.000Z'
     Error:
       type: object
@@ -573,6 +597,24 @@ components:
             code: INVALID_REQUEST
             message: Invalid task ID.
             field: id
+    VersionRequired:
+      description: If-Match header is missing
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: PRECONDITION_REQUIRED
+            message: Send the task version in If-Match.
+    StaleVersion:
+      description: Version mismatch. Fetch the latest list and review changes before retrying.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: PRECONDITION_FAILED
+            message: This task changed. Review the latest version.
     Missing:
       description: Task does not exist
       content:

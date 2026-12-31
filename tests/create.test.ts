@@ -35,6 +35,7 @@ async function verifySaved(body: unknown, title: string, priority: string) {
   expect(saved.id).toMatch(/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i);
   expect(body).toStrictEqual({
     id: saved.id,
+    version: 1,
     title,
     priority,
     completed: false,
@@ -130,12 +131,12 @@ async function createFixture(title: string) {
   ) {
     throw new Error('Expected a saved task with ID and creation time');
   }
-  return { id: body.id, title, priority, completed: false, createdAt: body.createdAt };
+  return { id: body.id, version: 1, title, priority, completed: false, createdAt: body.createdAt };
 }
 
 async function storedTasks(...ids: string[]) {
   const { rows } = await app.pool.query(
-    'SELECT id, title, priority, completed, created_at AS "createdAt" FROM tasks WHERE id = ANY($1::uuid[])',
+    'SELECT id, version, title, priority, completed, created_at AS "createdAt" FROM tasks WHERE id = ANY($1::uuid[])',
     [ids],
   );
   return rows;
@@ -144,11 +145,16 @@ async function storedTasks(...ids: string[]) {
 test('PATCH preserves omitted fields and rejects a mixed update atomically', async () => {
   const task = await createFixture('Water plants');
   const path = `/api/tasks/${task.id}`;
-  const completed = { ...task, completed: true };
-  await client(session).patch(path).send({ completed: true }).expect(200, completed);
+  const completed = { ...task, completed: true, version: 2 };
+  await client(session)
+    .patch(path)
+    .set('If-Match', '"1"')
+    .send({ completed: true })
+    .expect(200, completed);
 
   const rejected = await client(session)
     .patch(path)
+    .set('If-Match', '"2"')
     .send({ title: 'Water trees', priority: 'urgent' })
     .expect(400);
   expect(rejected.body).toMatchObject({ code: 'INVALID_REQUEST' });
@@ -162,8 +168,8 @@ test('DELETE removes only the selected duplicate and returns 404 on retry', asyn
   const other = await createFixture(target.title);
   expect(other.id).not.toBe(target.id);
   const path = `/api/tasks/${target.id}`;
-  await client(session).delete(path).expect(204);
-  const retry = await client(session).delete(path).expect(404);
+  await client(session).delete(path).set('If-Match', '"1"').expect(204);
+  const retry = await client(session).delete(path).set('If-Match', '"1"').expect(404);
   expect(retry.body).toMatchObject({ code: 'NOT_FOUND' });
 
   const list = await client(session).get('/api/tasks').expect(200);

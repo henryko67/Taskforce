@@ -29,6 +29,7 @@ const tasks = '/api/tasks';
 const original = {
   id: '00000000-0000-4000-8000-000000000003',
   title: 'Read book',
+  version: 1,
   priority: 'low',
   completed: false,
   createdAt: '2026-01-01T00:00:00.000Z',
@@ -63,20 +64,25 @@ test('GET orders by newest first and descending ID for identical timestamps', as
 test('PATCH rejects a malformed UUID', async () => {
   const response = await client(session)
     .patch(tasks + '/malformed')
+    .set('If-Match', '"1"')
     .send({ completed: true })
     .expect(400);
   expect(response.body).toMatchObject({ code: 'INVALID_REQUEST' });
 });
 
 test('PATCH returns 404 for a valid UUID without a matching task', async () => {
-  const response = await client(session).patch(path).send({ completed: true }).expect(404);
+  const response = await client(session)
+    .patch(path)
+    .set('If-Match', '"1"')
+    .send({ completed: true })
+    .expect(404);
   expect(response.body).toMatchObject({ code: 'NOT_FOUND' });
 });
 
 test('PATCH rejects an empty body or empty object without changing the task', async () => {
   await seed();
-  const absent = await client(session).patch(path).expect(400);
-  const empty = await client(session).patch(path).send({}).expect(400);
+  const absent = await client(session).patch(path).set('If-Match', '"1"').expect(400);
+  const empty = await client(session).patch(path).set('If-Match', '"1"').send({}).expect(400);
   expect(absent.body).toMatchObject({ code: 'INVALID_REQUEST' });
   expect(empty.body).toMatchObject({ code: 'INVALID_REQUEST' });
   await client(session).get(tasks).expect(200, [original]);
@@ -84,9 +90,15 @@ test('PATCH rejects an empty body or empty object without changing the task', as
 
 test('PATCH completes and reopens a task while preserving all other fields', async () => {
   await seed();
+  let version = original.version;
   for (const completed of [true, false]) {
-    const expected = { ...original, completed };
-    await client(session).patch(path).send({ completed }).expect(200, expected);
+    const expected = { ...original, completed, version: version + 1 };
+    await client(session)
+      .patch(path)
+      .set('If-Match', JSON.stringify(String(version)))
+      .send({ completed })
+      .expect(200, expected);
+    version = expected.version;
     await client(session).get(tasks).expect(200, [expected]);
   }
 });
@@ -101,15 +113,40 @@ test('POST rejects a SQL-like title and leaves existing data intact', async () =
   await client(session).get(tasks).expect(200, [original]);
 });
 
-test('concurrent PATCH requests to different fields both persist', async () => {
+test('a version is required on edits and deletions', async () => {
   await seed();
-  const title = 'Read chapter';
-  const priority = 'high';
-  await Promise.all([
-    client(session).patch(path).send({ title }).expect(200),
-    client(session).patch(path).send({ priority }).expect(200),
-  ]);
-  await client(session)
-    .get(tasks)
-    .expect(200, [{ ...original, title, priority }]);
+  const edit = await client(session).patch(path).send({ completed: true }).expect(428);
+  const remove = await client(session).delete(path).expect(428);
+  for (const response of [edit, remove]) expect(response.body.code).toBe('PRECONDITION_REQUIRED');
+  await client(session).get(tasks).expect(200, [original]);
+});
+
+test.each(['*', '1', '"0"', '"01"', 'W/"1"', '"1","2"', '"2147483648"'])(
+  'If-Match rejects %s without changing a task',
+  async (tag) => {
+    await seed();
+    await client(session).patch(path).set('If-Match', tag).send({ completed: true }).expect(400);
+    await client(session).delete(path).set('If-Match', tag).expect(400);
+    await client(session).get(tasks).expect(200, [original]);
+  },
+);
+
+test('concurrent edits based on one version commit once and reject stale deletion', async () => {
+  await seed();
+  const before = await client(session).get(tasks).expect(200);
+  const changes = [{ title: 'Read chapter' }, { priority: 'high' }];
+  const responses = await Promise.all(
+    changes.map((body) => client(session).patch(path).set('If-Match', '"1"').send(body)),
+  );
+  expect(responses.map((response) => response.status).sort()).toEqual([200, 412]);
+  const winner = responses.findIndex((response) => response.status === 200);
+  const saved = { ...original, ...changes[winner], version: 2 };
+  expect(responses[winner].body).toEqual(saved);
+  expect(responses[1 - winner].body.code).toBe('PRECONDITION_FAILED');
+  const stale = await client(session).delete(path).set('If-Match', '"1"').expect(412);
+  expect(stale.body.code).toBe('PRECONDITION_FAILED');
+  const after = await client(session).get(tasks).expect(200, [saved]);
+  expect(BigInt(after.headers['x-revision'])).toBe(BigInt(before.headers['x-revision']) + 1n);
+  await client(session).delete(path).set('If-Match', '"2"').expect(204);
+  await client(session).patch(path).set('If-Match', '"2"').send({ completed: true }).expect(404);
 });

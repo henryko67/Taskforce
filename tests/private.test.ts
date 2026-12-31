@@ -47,8 +47,8 @@ test('a foreign owner cannot read, modify, or delete a private task', async () =
   const saved = await client(alice).post(tasks).send(draft).expect(201);
   const path = tasks + '/' + saved.body.id;
   await client(bob).get(tasks).expect(200, []);
-  await client(bob).patch(path).send({ completed: true }).expect(404);
-  await client(bob).delete(path).expect(404);
+  await client(bob).patch(path).set('If-Match', '"1"').send({ completed: true }).expect(404);
+  await client(bob).delete(path).set('If-Match', '"1"').expect(404);
   await client(bob)
     .post(tasks)
     .send({ ...draft, ownerId: alice.owner })
@@ -140,6 +140,7 @@ test('concurrent import replays keep duplicate titles distinct without resurrect
   expect(body[0].id).not.toBe(body[1].id);
   await client(session)
     .delete(tasks + '/' + body[0].id)
+    .set('If-Match', '"1"')
     .expect(204);
   await send();
   await client(session).get(tasks).expect(200, [body[1]]);
@@ -263,6 +264,7 @@ test('receipt reconciliation is bounded, owner-scoped and survives deletion', as
   const created = await client(owner, key).post(tasks).send(draft).expect(201);
   await client(owner)
     .delete(tasks + '/' + created.body.id)
+    .set('If-Match', '"1"')
     .expect(204);
   const check = await client(owner)
     .get(tasks)
@@ -273,4 +275,22 @@ test('receipt reconciliation is bounded, owner-scoped and survives deletion', as
   expect(foreign.headers['x-confirmed-keys']).toBeUndefined();
   await client(owner).get(tasks).set('X-Pending-Keys', 'invalid').expect(400);
   await client(owner).get(tasks).set('X-Pending-Keys', Array(101).fill(key).join(',')).expect(400);
+});
+
+test('pre-versioning creation receipts still replay the original result after an edit', async () => {
+  const session = await login(app.url);
+  const key = randomUUID();
+  const first = await client(session, key).post(tasks).send(draft).expect(201);
+  expect(first.body.version).toBe(1);
+  await app.pool.query(
+    "UPDATE receipts SET result=result-'version' WHERE owner_id=$1 AND request_key=$2",
+    [session.owner, key],
+  );
+  const edited = await client(session)
+    .patch(tasks + '/' + first.body.id)
+    .set('If-Match', '"1"')
+    .send({ completed: true })
+    .expect(200);
+  await client(session, key).post(tasks).send(draft).expect(201, first.body);
+  await client(session).get(tasks).expect(200, [edited.body]);
 });

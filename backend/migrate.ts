@@ -11,6 +11,7 @@ export async function migrate(pool: Pool): Promise<void> {
       '002_private.sql',
       '003_sync.sql',
       '004_create_bucket.sql',
+      '005_task_version.sql',
     ]) {
       const applied = await client.query('SELECT 1 FROM schema_migrations WHERE name=$1', [name]);
       if (applied.rowCount) continue;

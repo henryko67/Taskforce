@@ -20,10 +20,16 @@ test('a saved edit survives stopping Express and PostgreSQL and reopening the sa
         .expect(201);
       const updated = await client(session)
         .patch('/api/tasks/' + created.body.id)
+        .set('If-Match', '"1"')
         .send({ completed: true, priority: 'high' })
         .expect(200);
       saved = updated.body;
-      expect(saved).toMatchObject({ ...created.body, completed: true, priority: 'high' });
+      expect(saved).toMatchObject({
+        ...created.body,
+        version: 2,
+        completed: true,
+        priority: 'high',
+      });
     } finally {
       await first.close();
     }
