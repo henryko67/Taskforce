@@ -355,28 +355,179 @@ test('competing priority-only edits show both priorities and preserve the chosen
   }
 }, 30000);
 
-test('a damaged encrypted cache leaves the server list readable until a confirmed reset', async () => {
+const otherTitle = 'Order pencils';
+
+async function twoCachedTasks(offline: boolean) {
+  const other = await client(session)
+    .post('/api/tasks')
+    .send({ title: otherTitle, priority: 'low' })
+    .expect(201);
+  await online();
+  await checkbox(otherTitle).waitFor();
+  if (offline) {
+    await page.context().setOffline(true);
+    await page
+      .getByText(/^Offline\b/i)
+      .first()
+      .waitFor();
+    await checkbox(otherTitle).waitFor();
+  }
+  return other.body.id as string;
+}
+
+type StoredTask = { iv: number[]; ciphertext: number[] };
+async function cachedTasks() {
+  return page.evaluate(
+    ({ owner, titles }) =>
+      new Promise<Record<string, StoredTask>>((resolve, reject) => {
+        const open = indexedDB.open('taskforce-cache');
+        open.onerror = () => reject(open.error);
+        open.onsuccess = () => {
+          const db = open.result;
+          if (db.version !== 2 || !db.objectStoreNames.contains('tasks')) {
+            db.close();
+            return reject(new Error('Missing per-task cache'));
+          }
+          const tx = db.transaction('tasks');
+          const read = tx.objectStore('tasks').openCursor();
+          const records: Record<string, StoredTask> = {};
+          tx.onabort = () => reject(tx.error);
+          tx.oncomplete = () => resolve(records);
+          read.onsuccess = () => {
+            const cursor = read.result;
+            if (!cursor) return;
+            const { key, value } = cursor;
+            const { iv, ciphertext } = value;
+            if (
+              !Array.isArray(key) ||
+              key.length !== 2 ||
+              key[0] !== owner ||
+              typeof key[1] !== 'string' ||
+              Object.keys(value).sort().join(',') !== 'ciphertext,iv' ||
+              !(iv instanceof Uint8Array) ||
+              !(ciphertext instanceof ArrayBuffer) ||
+              !ciphertext.byteLength
+            )
+              return reject(new Error('Unexpected task cache key or envelope'));
+            const text = new TextDecoder().decode(ciphertext);
+            if (titles.some((title) => text.includes(title)))
+              return reject(new Error('Cache exposes a plaintext task title'));
+            records[key[1]] = {
+              iv: Array.from(iv),
+              ciphertext: Array.from(new Uint8Array(ciphertext)),
+            };
+            cursor.continue();
+          };
+          db.close();
+        };
+      }),
+    { owner: session.owner, titles: [original.title, otherTitle, local.title, remote.title] },
+  );
+}
+
+test.each(['online', 'offline'])(
+  '%s edits rewrite only the changed encrypted task and deletion removes its record',
+  async (mode) => {
+    const other = await twoCachedTasks(mode === 'offline');
+    const initial = await cachedTasks();
+    const ids = [id, other].sort();
+    expect(Object.keys(initial).sort()).toEqual(ids);
+    let previous = initial[id];
+    for (const [from, to] of [
+      [original.title, remote],
+      [remote.title, local],
+    ] as const) {
+      await edit(page, from, to);
+      if (mode === 'online') await resolved();
+      else await marker().waitFor();
+      const current = await cachedTasks();
+      expect(Object.keys(current).sort()).toEqual(ids);
+      expect(current[other]).toEqual(initial[other]);
+      expect(current[id].iv).not.toEqual(previous.iv);
+      expect(current[id].ciphertext).not.toEqual(previous.ciphertext);
+      previous = current[id];
+    }
+    if (mode === 'offline') await online();
+    await resolved();
+    await expect
+      .poll(saved, { timeout: 10000 })
+      .toContainEqual(expect.objectContaining({ id, ...local }));
+    const synced = await cachedTasks();
+    expect(Object.keys(synced).sort()).toEqual(ids);
+    expect(synced[other]).toEqual(initial[other]);
+    if (mode === 'offline') {
+      await page.context().setOffline(true);
+      await page
+        .getByText(/^Offline\b/i)
+        .first()
+        .waitFor();
+    }
+    await button('Actions for ' + local.title).click();
+    await button('Delete').click();
+    if (mode === 'offline') {
+      await page.getByText('Deletion pending', { exact: true }).waitFor();
+      expect(Object.keys(await cachedTasks()).sort()).toEqual(ids);
+      await online();
+    }
+    await expect
+      .poll(saved, { timeout: 10000 })
+      .toEqual([expect.objectContaining({ id: other, title: otherTitle })]);
+    await expect.poll(cachedTasks, { timeout: 10000 }).toEqual({ [other]: initial[other] });
+  },
+  30000,
+);
+
+async function damageCache(swapWith?: string) {
   await page.evaluate(
-    (owner) =>
+    ({ owner, first, second }) =>
       new Promise<void>((resolve, reject) => {
         const open = indexedDB.open('taskforce-cache');
         open.onerror = () => reject(open.error);
         open.onsuccess = () => {
           const db = open.result;
-          const tx = db.transaction('accounts', 'readwrite');
+          const tx = db.transaction('tasks', 'readwrite');
           tx.onabort = () => reject(tx.error);
           tx.oncomplete = () => resolve();
-          const store = tx.objectStore('accounts');
-          const read = store.get(owner);
+          const store = tx.objectStore('tasks');
+          const read = store.get([owner, first]);
           read.onsuccess = () => {
             if (!read.result?.ciphertext) return tx.abort();
-            store.put({ ...read.result, ciphertext: new ArrayBuffer(1) }, owner);
+            if (!second) {
+              store.put({ ...read.result, ciphertext: new ArrayBuffer(1) }, [owner, first]);
+              return;
+            }
+            // Swap intact envelopes so a mismatch cannot be explained by a broken IV.
+            const other = store.get([owner, second]);
+            other.onsuccess = () => {
+              if (!other.result?.ciphertext) return tx.abort();
+              store.put(other.result, [owner, first]);
+              store.put(read.result, [owner, second]);
+            };
           };
           db.close();
         };
       }),
-    session.owner,
+    { owner: session.owner, first: id, second: swapWith },
   );
+}
+
+test('swapping encrypted envelopes across task IDs surfaces a cache error', async () => {
+  const other = await twoCachedTasks(true);
+  await damageCache(other);
+  await online();
+  await button('Reset local cache').waitFor();
+  await checkbox().waitFor();
+  await checkbox(otherTitle).waitFor();
+  expect(await saved()).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ id, ...original }),
+      expect.objectContaining({ id: other, title: otherTitle }),
+    ]),
+  );
+}, 30000);
+
+test('a damaged encrypted cache leaves the server list readable until a confirmed reset', async () => {
+  await damageCache();
   // Changing the server title distinguishes fresh data from the old in-memory view.
   await client(session)
     .patch('/api/tasks/' + id)
