@@ -96,8 +96,8 @@ test('registration requires matching passwords and only a verified login starts 
   expect(await sessionEmail()).toBeNull();
   const fresh = (await links(email)).find((link) => !initial.includes(link));
   if (!fresh) throw new Error('Resend did not create a fresh link');
-  expect((await fetch(fresh, { redirect: 'error' })).status()).toBe(200);
-  expect((await fetch(fresh, { redirect: 'error' })).status()).toBe(400);
+  expect((await fetch(fresh, { redirect: 'error' })).status).toBe(200);
+  expect((await fetch(fresh, { redirect: 'error' })).status).toBe(400);
 
   expect((await signIn(password)).status()).toBe(200);
   await button('Sign out').waitFor();

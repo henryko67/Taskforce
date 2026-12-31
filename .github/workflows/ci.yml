@@ -33,4 +33,7 @@ jobs:
       - name: Validate OpenAPI
         run: npm run openapi
       - name: Run Vitest with Firebase Auth emulator, PostgreSQL and Chromium
-        run: npm run test:emulator
+        shell: bash
+        run: |
+          set -o pipefail
+          npm run test:emulator 2>&1 | sed -E 's#https?://[^[:space:]]+#<url>#g'
