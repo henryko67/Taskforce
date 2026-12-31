@@ -49,6 +49,7 @@ export class ApiError extends Error {
   constructor(
     message: string,
     readonly status: number,
+    readonly code?: string,
   ) {
     super(message);
   }
@@ -82,6 +83,7 @@ export async function request(
         ? data.message
         : 'Could not reach the server.',
       response.status,
+      record(data) && typeof data.code === 'string' ? data.code : undefined,
     );
   return { data, headers: response.headers };
 }

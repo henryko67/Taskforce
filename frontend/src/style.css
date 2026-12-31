@@ -737,3 +737,40 @@ dialog::backdrop {
   line-height: 1.5;
   max-width: 38ch;
 }
+
+.preview {
+  flex: 1 1 100%;
+  min-width: 0;
+  max-height: clamp(9rem, 32vh, 18rem);
+  overflow: auto;
+  box-shadow: none;
+}
+.preview li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 5.25rem 5.5rem;
+  min-height: 48px;
+  padding: 10px 14px;
+  gap: 10px;
+  font-size: 14px;
+}
+.preview-title {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--ink);
+  font-weight: 600;
+}
+.preview .priority {
+  justify-self: start;
+}
+@media (max-width: 540px) {
+  .preview li {
+    grid-template-columns: auto 1fr;
+    gap: 6px 10px;
+  }
+  .preview-title {
+    grid-column: 1 / -1;
+  }
+  .offer .line {
+    flex-wrap: wrap;
+  }
+}

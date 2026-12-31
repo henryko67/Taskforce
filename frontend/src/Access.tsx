@@ -1,6 +1,13 @@
 import { useEffect, useState, type SubmitEvent } from 'react';
 import { ApiError, session, type Store } from './api.js';
-import { inspectGuest, localStore, temporaryStore, transfer } from './guest.js';
+import {
+  inspectGuest,
+  GuestListChanged,
+  listen,
+  localStore,
+  temporaryStore,
+  transfer,
+} from './guest.js';
 import { authenticate, type Intent } from './identity.js';
 import runner from './runner.svg';
 
@@ -23,29 +30,51 @@ export function Access({
   const [intent, setIntent] = useState<Intent>('login');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [confirmation, setConfirmation] = useState('');
+  const [mismatch, setMismatch] = useState(false);
+  const [canResend, setCanResend] = useState(false);
   const [remember, setRemember] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
   const [fallback, setFallback] = useState(false);
 
+  function clearFeedback() {
+    setCanResend(false);
+    setError('');
+    setNotice('');
+    setMismatch(false);
+  }
   function switchTo(mode: Intent) {
     setIntent(mode);
     setPassword('');
-    setError('');
-    setNotice('');
+    setConfirmation('');
+    clearFeedback();
   }
 
-  async function submit(event: SubmitEvent<HTMLFormElement>) {
+  function submit(event: SubmitEvent<HTMLFormElement>) {
     event.preventDefault();
+    void perform(intent);
+  }
+  async function perform(action: Intent | 'resend') {
     if (busy) return;
+    if (action === 'register' && confirmation !== password) {
+      setError('');
+      setMismatch(true);
+      return;
+    }
     setBusy(true);
     setError('');
     setNotice('');
     try {
       const { csrf } = await session(signal);
-      const token = await authenticate(intent, email.trim(), password, csrf, signal);
+      const token = await authenticate(action, email.trim(), password, csrf, signal);
       if (signal.aborted) return;
+      if (action === 'resend') {
+        switchTo('login');
+        setNotice('Verification email sent. Check your inbox, then sign in.');
+        return;
+      }
       if (!token) {
         switchTo('login');
         setNotice(
@@ -58,6 +87,10 @@ export function Access({
       const result = await session(signal, { csrf, idToken: token, remember });
       if (result.user && !signal.aborted) enter({ user: result.user, csrf: result.csrf });
     } catch (err) {
+      if (action === 'login')
+        setCanResend(
+          err instanceof ApiError && err.status === 403 && err.code === 'EMAIL_NOT_VERIFIED',
+        );
       setError(message(err));
     } finally {
       setBusy(false);
@@ -109,22 +142,53 @@ export function Access({
               type="email"
               autoComplete="email"
               required
+              disabled={busy}
               value={email}
-              onChange={(e) => setEmail(e.target.value)}
+              onChange={(e) => {
+                setEmail(e.target.value);
+                clearFeedback();
+              }}
             />
           </label>
           {!reset && (
             <label>
               Password
               <input
+                disabled={busy}
                 type="password"
                 required
                 minLength={6}
                 autoComplete={login ? 'current-password' : 'new-password'}
                 value={password}
-                onChange={(e) => setPassword(e.target.value)}
+                onChange={(e) => {
+                  setPassword(e.target.value);
+                  clearFeedback();
+                }}
               />
             </label>
+          )}
+          {intent === 'register' && (
+            <label>
+              Confirm password
+              <input
+                disabled={busy}
+                type="password"
+                required
+                autoComplete="new-password"
+                value={confirmation}
+                aria-invalid={mismatch}
+                aria-describedby={mismatch ? 'password-mismatch' : undefined}
+                onChange={(e) => {
+                  setConfirmation(e.target.value);
+                  clearFeedback();
+                }}
+              />
+            </label>
+          )}
+          {mismatch && (
+            <div id="password-mismatch" role="alert">
+              Passwords do not match.
+            </div>
           )}
           {login && (
             <div className="line">
@@ -142,6 +206,16 @@ export function Access({
             </div>
           )}
           {error && <div role="alert">{error}</div>}
+          {canResend && login && (
+            <button
+              type="button"
+              disabled={busy}
+              className="secondary"
+              onClick={() => perform('resend')}
+            >
+              Resend verification email
+            </button>
+          )}
           {notice && <div role="status">{notice}</div>}
           <button className="primary" disabled={busy}>
             {label}
@@ -187,11 +261,21 @@ export function ImportOffer({
     setBusy(true);
     setError('');
     try {
-      await transfer(info.generation, account.user.id, account.csrf, signal);
+      await transfer(info, account.user.id, account.csrf, signal);
       setOffer(null);
       setDone(true);
       refresh();
     } catch (err) {
+      if (err instanceof GuestListChanged) {
+        setRetry(false);
+        setOffer(err.preview);
+        setError(
+          err.preview
+            ? 'Guest tasks changed. Review the updated list before importing.'
+            : 'The guest list is no longer available.',
+        );
+        return;
+      }
       if (err instanceof ApiError && [401, 403].includes(err.status)) {
         expired();
         return;
@@ -215,14 +299,54 @@ export function ImportOffer({
       active = false;
     };
   }, []);
+  useEffect(() => {
+    if (!offer) return;
+    let active = true;
+    const stop = listen((type) => {
+      if (type !== 'local' && type !== 'freeze') return;
+      void inspectGuest()
+        .then((info) => {
+          if (
+            active &&
+            (!info ||
+              info.generation !== offer.generation ||
+              (info.owner && info.owner !== account.user.id))
+          )
+            setOffer(null);
+        })
+        .catch(() => {
+          if (active) setOffer(null);
+        });
+    });
+    return () => {
+      active = false;
+      stop();
+    };
+  }, [offer, account.user.id]);
   if (done) return <p role="status">Import complete. The local copy was removed.</p>;
   if (!offer) return error ? <p role="alert">{error}</p> : null;
   return (
     <section className="offer">
       <p>
-        Import {offer.count} guest {offer.count === 1 ? 'task' : 'tasks'} into{' '}
+        Import {offer.tasks.length} guest {offer.tasks.length === 1 ? 'task' : 'tasks'} into{' '}
         <strong>{account.user.email}</strong>? After import the local copy will be removed.
       </p>
+      <ul
+        className="preview"
+        aria-label="Tasks to import"
+        tabIndex={0}
+        key={offer.generation + ':' + offer.revision}
+      >
+        {offer.tasks.map((task) => (
+          <li key={task.id}>
+            <span className="preview-title">{task.title}</span>
+            <span className={'priority ' + task.priority}>
+              {task.priority.charAt(0).toUpperCase() + task.priority.slice(1)}
+            </span>
+            <span>{task.completed ? 'Completed' : 'Active'}</span>
+          </li>
+        ))}
+      </ul>
       {error && <p role="alert">{error}</p>}
       <div className="line">
         <button disabled={busy} className="primary" onClick={() => send(offer)}>

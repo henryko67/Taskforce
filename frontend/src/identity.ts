@@ -3,7 +3,7 @@ import { record, request } from './api.js';
 export type Intent = 'login' | 'register' | 'reset';
 
 export async function authenticate(
-  intent: Intent,
+  intent: Intent | 'resend',
   email: string,
   password: string,
   csrf: string,

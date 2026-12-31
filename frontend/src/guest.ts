@@ -129,29 +129,37 @@ export async function localStore(close: () => void): Promise<Store | null> {
   };
 }
 
+function preview(list?: List) {
+  if (!list?.tasks.length) return null;
+  return {
+    tasks: list.tasks,
+    generation: list.generation,
+    revision: list.revision,
+    owner: list.pending?.owner,
+  };
+}
 export function inspectGuest() {
-  return transact((list) => [
-    list,
-    list && list.tasks.length
-      ? { count: list.tasks.length, generation: list.generation, owner: list.pending?.owner }
-      : null,
-  ]);
+  return transact((list) => [list, preview(list)]);
+}
+export class GuestListChanged extends Error {
+  constructor(readonly preview: ReturnType<typeof preview>) {
+    super('Guest tasks changed.');
+  }
 }
 
 export async function transfer(
-  generation: string,
+  offer: NonNullable<ReturnType<typeof preview>>,
   owner: string,
   csrf: string,
   signal: AbortSignal,
 ) {
+  const { generation } = offer;
   const list = await transact((current) => {
-    if (
-      !current ||
-      current.generation !== generation ||
-      (current.pending && current.pending.owner !== owner) ||
-      signal.aborted
-    )
-      throw new Error('Local list changed. Reload to check its status.');
+    signal.throwIfAborted();
+    if (current?.pending && current.pending.owner !== owner) throw new GuestListChanged(null);
+    // Compare the reviewed snapshot and freeze the batch in one transaction.
+    if (!current || current.generation !== generation || current.revision !== offer.revision)
+      throw new GuestListChanged(preview(current));
     const pending = current.pending ?? { owner, key: crypto.randomUUID() };
     const next = { ...current, pending };
     return [next, next];
