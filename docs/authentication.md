@@ -101,3 +101,12 @@ is distinct from the Admin private key. Treat the entire link as sensitive
 because it contains a one-time code. When diagnosing invalid page modes, check
 the mode, code and key for presence without logging them. The provider's
 read-only key mapping is under client.apiKey in the Admin v2 project config.
+
+### Hosted verification check
+
+Run `npm run test:hosted` only with local live Firebase settings and Chromium installed.
+It creates a disposable Firebase user, checks the generated link for a nonblank API key
+and action code, opens the project's hosted page and checks the account's verified flag.
+It deletes the test account in a finally block. It sends no mail and does not test inbox
+delivery. The regular suite uses the emulator, whose synthetic key can mask a broken
+live link. Keep the hosted check out of CI.

@@ -129,7 +129,7 @@ export async function localStore(close: () => void): Promise<Store | null> {
   };
 }
 
-function preview(list?: List) {
+function buildPreview(list?: List) {
   if (!list?.tasks.length) return null;
   return {
     tasks: list.tasks,
@@ -139,16 +139,16 @@ function preview(list?: List) {
   };
 }
 export function inspectGuest() {
-  return transact((list) => [list, preview(list)]);
+  return transact((list) => [list, buildPreview(list)]);
 }
 export class GuestListChanged extends Error {
-  constructor(readonly preview: ReturnType<typeof preview>) {
+  constructor(readonly preview: ReturnType<typeof buildPreview>) {
     super('Guest tasks changed.');
   }
 }
 
 export async function transfer(
-  offer: NonNullable<ReturnType<typeof preview>>,
+  offer: NonNullable<ReturnType<typeof buildPreview>>,
   owner: string,
   csrf: string,
   signal: AbortSignal,
@@ -159,7 +159,7 @@ export async function transfer(
     if (current?.pending && current.pending.owner !== owner) throw new GuestListChanged(null);
     // Compare the reviewed snapshot and freeze the batch in one transaction.
     if (!current || current.generation !== generation || current.revision !== offer.revision)
-      throw new GuestListChanged(preview(current));
+      throw new GuestListChanged(buildPreview(current));
     const pending = current.pending ?? { owner, key: crypto.randomUUID() };
     const next = { ...current, pending };
     return [next, next];
