@@ -1,0 +1,10 @@
+body {
+  margin: 0;
+  background: #f7f7f2;
+}
+html[data-theme='dark'] {
+  color-scheme: dark;
+}
+html[data-theme='dark'] body {
+  background: #17191d;
+}
