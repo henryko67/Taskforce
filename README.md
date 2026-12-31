@@ -49,8 +49,10 @@ for the token bucket and retry policy.
 
 ## API
 
-See [OpenAPI](backend/openapi.yaml) for all 11 operations, including verification,
-session revocation, guest import and live events. Sign in before calling task
+The [Firebase client](frontend/src/identity.ts) handles passwords directly.
+Express publishes public configuration at GET /api/identity and accepts a
+Firebase ID token at POST /api/session. See [OpenAPI](backend/openapi.yaml)
+for all 11 operations, including session revocation, guest import and live events. Sign in before calling task
 routes. Mutations require a matching Origin and X-CSRF-Token. Creation and
 import also require a unique Idempotency-Key per intended operation.
 Reuse that key when retrying the same submission.
@@ -76,7 +78,7 @@ npm test
 npm run check
 ```
 
-Each Vitest suite starts a disposable PostgreSQL cluster independent of your
+Database suites start disposable PostgreSQL clusters independent of your
 normal data. Test files run sequentially to avoid competing for the same
 local database port during startup. Individual tests still exercise concurrent
 requests and multiple browser tabs and devices. The suites cover the following behaviors.
@@ -119,6 +121,8 @@ Chromium. On a fresh Linux runner use
 | [Tests](.codex/agents/tests.toml)        | `todo/tests`       | Browser and HTTP coverage                                        |
 | [Reviewer](AGENTS.md#independent-review) | Read-only          | Review the diff, flag regressions and approve or request changes |
 
-Each specialist works in a separate Git worktree. Review the [architecture](docs/architecture.md),
+See [how the agents collaborated](docs/agent-workflow.md) and the
+[security roadmap](docs/security-roadmap.md) for the limits of this single-process,
+loopback-only design. Review the [architecture](docs/architecture.md),
 [coding standards](docs/coding-standards.md) and [decision log](docs/decisions.md)
 before contributing. Run the full gate on the outgoing commit before a push.

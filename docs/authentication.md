@@ -32,16 +32,22 @@ paid cloud database or SMS service is required.
 
 1. The browser gets a pre-login HttpOnly nonce and a CSRF value from
    GET /api/session. This creates no owner or guest record.
-2. [Express](../backend/identity.ts) checks the origin and CSRF header before
-   forwarding the email and password to a fixed [Firebase Auth REST endpoint](https://firebase.google.com/docs/reference/rest/auth).
-   This keeps the project web key off the application frontend. The tradeoff
-   is that Express handles the password in transit. It never saves it. The
-   refresh token stays out of the response. Registration triggers verification.
-3. A verified login returns a short-lived Firebase ID token. React keeps it
-   only while exchanging it at POST /api/session. [Admin verification](../identity.ts)
-   checks issuer, revocation, account status, email and recent authentication.
-   The server resolves the Firebase UID to an owner, rotates the cookie and
-   stores only the digest of the random session ID.
+2. [The browser](../frontend/src/identity.ts) reads public configuration from
+   GET /api/identity (`projectId`, `apiKey` and `emulatorUrl`, null in live mode).
+   The [Firebase web key](https://firebase.google.com/docs/projects/api-keys)
+   identifies the project. It grants no Admin privileges. Keep service account
+   credentials exclusively on the server.
+3. The [Firebase client SDK](https://firebase.google.com/docs/auth/web/password-auth)
+   handles registration, password sign-in, verification mail and reset requests
+   directly. [In-memory persistence](https://firebase.google.com/docs/auth/web/auth-state-persistence)
+   and SDK sign-out after each flow keep Firebase sign-in separate from Remember Me.
+   Only a verified login proceeds to POST /api/session with `idToken` and
+   `remember`. [Admin verification](../identity.ts) checks the token, revocation,
+   authentication age (at most five minutes with limited clock skew), verified
+   email and current account status. Express resolves the UID to an owner and
+   rotates the host-only `__session` cookie (HttpOnly, SameSite=Lax, Path=/).
+   Secure is omitted for loopback HTTP. PostgreSQL stores only a digest of the
+   random session identifier.
 4. A remembered session lasts at most seven days. Otherwise the browser session
    cookie has a twelve-hour server limit. The browser can restore session cookies
    after restarting. Each new account session gets a fresh CSRF value in memory.
@@ -51,6 +57,15 @@ paid cloud database or SMS service is required.
    foreign task ID returns 404. Every mutation requires an exact Origin and the
    cookie-bound X-CSRF-Token. Task creation and import also require a UUID
    Idempotency-Key.
+
+[Helmet](../runtime.ts) restricts connections to the same origin plus
+`https://identitytoolkit.googleapis.com` in live mode or the configured
+loopback Auth emulator in demo and test modes. A CSP violation during login
+is a reason to check the destination and SDK configuration before changing
+the allowlist. Never use a wildcard to work around it. Scripts and form
+actions are restricted to the same origin. Base URLs, embedded objects
+and framing are blocked. Only Swagger resources and SVG files receive
+an inline style exception.
 
 ## Logout and live updates
 
@@ -128,9 +143,31 @@ requires confirmation and removes this account's cached list, unsynced edits
 and pending deletions. It leaves pending creations and guest tasks alone.
 Refresh online to fetch the account list again.
 
+### What encryption protects
+
+Both the outbox and task cache import the authenticated session response's
+`outboxKey` as a non-extractable AES-GCM CryptoKey. Taskforce never writes
+the raw key to browser storage. The raw value still reaches JavaScript.
+Session teardown drops the working state and abort clears the task decryption
+cache. Garbage collection provides no guarantee of immediate memory erasure.
+The protection is against reading an inactive profile's account records
+without its key. A valid session can fetch the key again. XSS in a signed-in
+tab, access to a running browser or control of the server defeats that boundary.
+
+PostgreSQL stores `owners.outbox_key` alongside plaintext account tasks and
+[creation receipts](database.md). A database dump exposes those tasks and
+the keys needed to read any corresponding encrypted records also obtained
+from a browser. Separating keys could help protect browser-only drafts in
+that combined compromise. It would leave the database tasks exposed and
+introduce key backup, recovery and migration risks for unsynced changes.
+For a trusted local machine we accept this trade-off. This is not end-to-end
+encryption. Revisit the threat model before hosting or rotating keys.
+
 ## Browser data and guest imports
 
-The theme is the only localStorage preference. sessionStorage is unused.
+Taskforce uses localStorage for the theme and an outstanding logout marker.
+Its derived session tag cannot authorize a request. Taskforce stores no
+credentials or task contents there or in sessionStorage.
 [IndexedDB](../frontend/src/guest.ts) holds one local list and any pending
 import marker. Anyone sharing that profile can open an unimported list.
 A guest can work without a server after the application loads. An initial
@@ -149,8 +186,10 @@ the application level. Browser storage does not promise forensic erasure.
 ## Email action links
 
 For live accounts, open the newest verification email, complete the confirmation
-on Firebase's hosted page and return to sign in. A correct password with an unverified email returns HTTP 403 and
-`EMAIL_NOT_VERIFIED`. Choose **Resend verification email** to request another
+on Firebase's hosted page and return to sign in. After the SDK accepts a password, React checks
+the verified flag. An unverified user sees a verification prompt before any
+session exchange. Express independently rejects unverified tokens.
+Choose **Resend verification email** to request another
 link. Failed sign-ins do not automatically send email.
 
 **Forgot password?** works before email verification. Requesting a link leaves
