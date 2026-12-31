@@ -8,7 +8,7 @@ import {
   temporaryStore,
   transfer,
 } from './guest.js';
-import { authenticate, type Intent } from './identity.js';
+import { authenticate, type Intent, VerificationRequired } from './identity.js';
 import runner from './runner.svg';
 
 export type Account = {
@@ -71,7 +71,7 @@ export function Access({
     setNotice('');
     try {
       const { csrf } = await session(signal);
-      const token = await authenticate(action, email.trim(), password, csrf, signal);
+      const token = await authenticate(action, email.trim(), password, signal);
       if (signal.aborted) return;
       if (action === 'resend') {
         switchTo('login');
@@ -90,10 +90,7 @@ export function Access({
       const result = await session(signal, { csrf, idToken: token, remember });
       if (result.user && !signal.aborted) enter({ user: result.user, csrf: result.csrf });
     } catch (err) {
-      if (action === 'login')
-        setCanResend(
-          err instanceof ApiError && err.status === 403 && err.code === 'EMAIL_NOT_VERIFIED',
-        );
+      if (action === 'login') setCanResend(err instanceof VerificationRequired);
       setError(message(err));
     } finally {
       setBusy(false);
