@@ -354,3 +354,154 @@ test('competing priority-only edits show both priorities and preserve the chosen
       .waitFor();
   }
 }, 30000);
+
+test('a damaged encrypted cache leaves the server list readable until a confirmed reset', async () => {
+  await page.evaluate(
+    (owner) =>
+      new Promise<void>((resolve, reject) => {
+        const open = indexedDB.open('taskforce-cache');
+        open.onerror = () => reject(open.error);
+        open.onsuccess = () => {
+          const db = open.result;
+          const tx = db.transaction('accounts', 'readwrite');
+          tx.onabort = () => reject(tx.error);
+          tx.oncomplete = () => resolve();
+          const store = tx.objectStore('accounts');
+          const read = store.get(owner);
+          read.onsuccess = () => {
+            if (!read.result?.ciphertext) return tx.abort();
+            store.put({ ...read.result, ciphertext: new ArrayBuffer(1) }, owner);
+          };
+          db.close();
+        };
+      }),
+    session.owner,
+  );
+  // Changing the server title distinguishes fresh data from the old in-memory view.
+  await client(session)
+    .patch('/api/tasks/' + id)
+    .set('If-Match', '"1"')
+    .send({ title: remote.title, priority: remote.priority })
+    .expect(200);
+  await online();
+  const reset = button('Reset local cache');
+  await reset.waitFor();
+  await checkbox(remote.title).waitFor();
+  let confirmed = false;
+  page.once('dialog', async (dialog) => {
+    confirmed = dialog.type() === 'confirm';
+    await dialog.accept();
+  });
+  await reset.click();
+  await reset.waitFor({ state: 'hidden' });
+  expect(confirmed).toBe(true);
+  await checkbox(remote.title).waitFor();
+  await page.reload();
+  await checkbox(remote.title).waitFor();
+  expect(await reset.count()).toBe(0);
+  expect(await saved()).toEqual([{ id, ...remote }]);
+}, 30000);
+
+async function deletedWhileOffline() {
+  await edit(page, original.title, local);
+  await marker().waitFor();
+  await client(session)
+    .delete('/api/tasks/' + id)
+    .set('If-Match', '"1"')
+    .expect(204);
+  await online();
+  await conflict().waitFor();
+}
+
+test('losing a restore response reconciles the source key without displaying duplicate rows', async () => {
+  await deletedWhileOffline();
+  let key = '';
+  let committed = false;
+  await page.route(
+    '**/api/tasks/import',
+    async (route) => {
+      key = route.request().postDataJSON().tasks[0].sourceKey;
+      const response = await route.fetch();
+      committed = response.status() === 200;
+      await route.abort('failed');
+    },
+    { times: 1 },
+  );
+  // Observe the rendered rows throughout reconciliation, not just after reload.
+  await page.evaluate((name) => {
+    const observer = new MutationObserver(() => {
+      if (document.querySelectorAll('input[type="checkbox"][aria-label="' + name + '"]').length > 1)
+        document.body.dataset.duplicate = 'yes';
+    });
+    observer.observe(document.body, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      attributeFilter: ['aria-label'],
+    });
+  }, local.title);
+  const receipt = page.waitForResponse(
+    (response) =>
+      response.url() === app.url + '/api/tasks' &&
+      response.request().method() === 'GET' &&
+      Boolean(key) &&
+      !!response.headers()['x-restored-keys']?.split(',').includes(key),
+  );
+  await button('Keep mine').click();
+  const snapshot = await receipt;
+  expect(snapshot.request().headers()['x-restore-keys']?.split(',').includes(key)).toBe(true);
+  await resolved();
+  await checkbox(local.title).waitFor();
+  expect(committed).toBe(true);
+  expect(await page.locator('body').getAttribute('data-duplicate')).toBeNull();
+  const rows = await saved();
+  expect(rows).toEqual([{ id: expect.any(String), ...local, completed: false, version: 1 }]);
+  expect(rows[0].id).not.toBe(id);
+  await page.reload();
+  await checkbox(local.title).waitFor();
+  expect(await marker().count()).toBe(0);
+  expect(await saved()).toEqual(rows);
+}, 30000);
+
+test('a rate-limited restore does not delay an unrelated edit in a sibling tab', async () => {
+  const siblingTitle = 'Book venue';
+  const created = await client(session)
+    .post('/api/tasks')
+    .send({ title: siblingTitle, priority: 'low' })
+    .expect(201);
+  await deletedWhileOffline();
+  const context = page.context();
+  let imports = 0;
+  await context.route('**/api/tasks/import', (route) => {
+    imports++;
+    return route.fulfill({
+      status: 429,
+      headers: { 'Retry-After': '60' },
+      json: { code: 'RATE_LIMIT', message: 'Try again later.' },
+    });
+  });
+  const throttled = page.waitForResponse(
+    (response) => response.url() === app.url + '/api/tasks/import' && response.status() === 429,
+  );
+  await button('Keep mine').click();
+  await throttled;
+  const sibling = await context.newPage();
+  await sibling.goto(app.url);
+  await checkbox(siblingTitle, sibling).click();
+  await expect.poll(saved, { timeout: 10000 }).toEqual([
+    {
+      id: created.body.id,
+      title: siblingTitle,
+      priority: 'low',
+      completed: true,
+      version: 2,
+    },
+  ]);
+  await checkbox(local.title, sibling).waitFor();
+  await sibling
+    .getByRole('listitem')
+    .filter({ has: checkbox(local.title, sibling) })
+    .getByText('(not synced)', { exact: true })
+    .waitFor();
+  expect(imports).toBe(1);
+}, 30000);
