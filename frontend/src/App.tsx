@@ -4,6 +4,7 @@ import {
   CalendarDays,
   Check,
   CheckCheck,
+  CloudOff,
   ChevronDown,
   Ellipsis,
   Pencil,
@@ -294,42 +295,50 @@ function Tasks({ store, account, temporary, signal, exit, expired }: Workspace) 
   const generation = useRef(0);
   const attempt = useRef<Extract<Write, { kind: 'create' }> | null>(null);
   const [available, setAvailable] = useState(!account);
+  const [offline, setOffline] = useState(false);
+  // Local queue changes can share the same server revision.
+  const requested = useRef(0);
+  const applied = useRef(0);
 
   async function load() {
     const epoch = generation.current;
+    const sequence = ++requested.current;
     try {
       const snapshot = await store.read();
       if (
         !snapshot ||
         signal.aborted ||
         epoch !== generation.current ||
-        snapshot.revision < revision.current
+        sequence < applied.current ||
+        (!snapshot.offline && snapshot.revision < revision.current)
       )
         return;
-      revision.current = snapshot.revision;
+      applied.current = sequence;
+      if (!snapshot.offline) revision.current = snapshot.revision;
+      setOffline(Boolean(snapshot.offline));
       setTasks(snapshot.tasks);
       setAvailable(true);
     } catch (err) {
-      if (epoch === generation.current && !signal.aborted) setError(errorMessage(err));
+      if (epoch === generation.current && sequence > applied.current && !signal.aborted)
+        setError(errorMessage(err));
     }
   }
   useEffect(() => {
     let queued = false;
-    const stop = store.watch(
-      () => {
-        if (queued) return;
-        queued = true;
-        queueMicrotask(() => {
-          queued = false;
-          if (!signal.aborted) void load();
-        });
-      },
-      () => {
-        generation.current++;
-        setAvailable(false);
-        setTasks(null);
-      },
-    );
+    function refresh() {
+      if (queued) return;
+      queued = true;
+      queueMicrotask(() => {
+        queued = false;
+        if (!signal.aborted) void load();
+      });
+    }
+    const stop = store.watch(refresh, () => {
+      generation.current++;
+      setAvailable(false);
+      setTasks(null);
+      refresh();
+    });
     return () => {
       generation.current++;
       stop();
@@ -373,7 +382,7 @@ function Tasks({ store, account, temporary, signal, exit, expired }: Workspace) 
   }
 
   function update(task: Task, remove = false) {
-    if (!tasks) return;
+    if (!tasks || task.pending) return;
     void run(() =>
       write(
         remove
@@ -419,7 +428,15 @@ function Tasks({ store, account, temporary, signal, exit, expired }: Workspace) 
         </div>
         {available ? (
           <>
-            {account && (
+            {offline && (
+              <div className="offline" role="status">
+                <CloudOff size={18} aria-hidden="true" />
+                <span>
+                  Offline. Only unsynced tasks are shown. New tasks will sync when you reconnect.
+                </span>
+              </div>
+            )}
+            {account && !offline && (
               <ImportOffer account={account} signal={signal} refresh={load} expired={expired} />
             )}
             <section className="line hero">
@@ -501,18 +518,24 @@ function Tasks({ store, account, temporary, signal, exit, expired }: Workspace) 
             ) : !visible.length ? (
               <div className="empty">
                 <Inbox size={34} />
-                <h2>
-                  {filter === 'All'
-                    ? 'No tasks yet'
-                    : filter === 'Active'
-                      ? 'All caught up'
-                      : 'No completed tasks yet'}
-                </h2>
-                {filter === 'All'
-                  ? 'Add a task above to get started.'
-                  : filter === 'Active'
-                    ? 'No active tasks right now.'
-                    : 'Check off a task to see it here.'}
+                {offline ? (
+                  <h2>No unsynced tasks in this view</h2>
+                ) : (
+                  <>
+                    <h2>
+                      {filter === 'All'
+                        ? 'No tasks yet'
+                        : filter === 'Active'
+                          ? 'All caught up'
+                          : 'No completed tasks yet'}
+                    </h2>
+                    {filter === 'All'
+                      ? 'Add a task above to get started.'
+                      : filter === 'Active'
+                        ? 'No active tasks right now.'
+                        : 'Check off a task to see it here.'}
+                  </>
+                )}
               </div>
             ) : (
               <ul>
@@ -523,17 +546,26 @@ function Tasks({ store, account, temporary, signal, exit, expired }: Workspace) 
                         type="checkbox"
                         aria-label={task.title}
                         checked={task.completed}
-                        disabled={busy}
+                        aria-describedby={task.pending ? 'sync-' + task.id : undefined}
+                        disabled={busy || task.pending}
                         onChange={() => update(task)}
                       />
                       <Check className="tick" strokeWidth={3} size={15} />
-                      <span>{task.title}</span>
+                      <span>
+                        <span>{task.title}</span>
+                        {task.pending && (
+                          <small className="sync-state" id={'sync-' + task.id}>
+                            <span>(not synced)</span>
+                            {task.syncError && <span role="alert">{task.syncError}</span>}
+                          </small>
+                        )}
+                      </span>
                     </label>
                     <Priority value={task.priority} />
 
                     <Actions
                       task={task}
-                      busy={busy}
+                      busy={busy || !!task.pending}
                       remove={() => update(task, true)}
                       editTask={(changes) => write({ kind: 'patch', id: task.id, changes })}
                     />
@@ -573,7 +605,7 @@ export function App() {
     const expired = () => {
       if (!signal.aborted) close();
     };
-    const store = accountStore(account.user.id, account.csrf, signal, expired);
+    const store = accountStore(account.user, account.csrf, signal, expired);
     setScreen({
       kind: 'tasks',
       workspace: {
