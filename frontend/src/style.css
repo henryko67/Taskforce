@@ -867,3 +867,21 @@ dialog::backdrop {
   border-color: var(--edge);
   margin-top: auto;
 }
+.cache-warning {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  background: var(--surface);
+  border: 1px solid var(--danger);
+  border-radius: 12px;
+  padding: 14px 16px;
+}
+.cache-warning > div {
+  flex: 1 1 300px;
+}
+.cache-warning p {
+  margin: 4px 0 0;
+  color: var(--ink);
+  font-size: 14px;
+}
