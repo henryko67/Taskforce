@@ -1,0 +1,265 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { chromium, type Browser, type Page } from 'playwright';
+import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from 'vitest';
+import { launch } from '../runtime.js';
+import { account, authenticate, client, login, type Session } from './auth.js';
+
+let directory: string;
+let app: Awaited<ReturnType<typeof launch>>;
+let browser: Browser;
+let page: Page;
+let user: Awaited<ReturnType<typeof account>>;
+let session: Session;
+let id: string;
+
+const original = { title: 'Read proposal', priority: 'medium', completed: false, version: 1 };
+const remote = { title: 'Review budget', priority: 'high', completed: false, version: 2 };
+const local = { title: 'Study notes', priority: 'low' };
+
+beforeAll(async () => {
+  expect(process.env.FIREBASE_AUTH_EMULATOR_HOST).toBe('127.0.0.1:9099');
+  directory = await mkdtemp(join(tmpdir(), 'taskforce-offline-edits-'));
+  app = await launch({ directory });
+  browser = await chromium.launch();
+}, 30000);
+
+afterAll(async () => {
+  await browser?.close();
+  await app?.close();
+  if (directory) await rm(directory, { recursive: true, force: true });
+}, 30000);
+
+function button(name: string, tab = page) {
+  return tab.getByRole('button', { name, exact: true });
+}
+function checkbox(name = original.title, tab = page) {
+  return tab.getByRole('checkbox', { name, exact: true });
+}
+function marker() {
+  return page.getByText('(not synced)', { exact: true });
+}
+function conflict() {
+  return page.getByRole('region', { name: /^Conflict for / });
+}
+async function device(identity: Session) {
+  const tab = await browser.newPage();
+  tab.setDefaultTimeout(10000);
+  await authenticate(tab.context(), identity);
+  await tab.goto(app.url);
+  await checkbox(original.title, tab).waitFor();
+  return tab;
+}
+async function saved() {
+  const { rows } = await app.pool.query(
+    'SELECT id, title, priority, completed, version FROM tasks WHERE owner_id=$1',
+    [session.owner],
+  );
+  return rows;
+}
+
+beforeEach(async () => {
+  user = await account();
+  session = await login(app.url, user);
+  const created = await client(session)
+    .post('/api/tasks')
+    .send({ title: original.title, priority: original.priority })
+    .expect(201);
+  id = created.body.id;
+  page = await device(session);
+  await page.context().setOffline(true);
+  await page
+    .getByText(/^Offline\b/i)
+    .first()
+    .waitFor();
+  await checkbox().waitFor();
+}, 30000);
+
+afterEach(async () => {
+  await Promise.all(browser.contexts().map((context) => context.close()));
+});
+
+async function edit(tab: Page, from: string, to: { title: string; priority: string }) {
+  await button('Actions for ' + from, tab).click();
+  await button('Edit', tab).click();
+  await tab.getByLabel('Edit title').fill(to.title);
+  await tab.getByLabel('Edit priority').selectOption(to.priority);
+  await button('Save', tab).click();
+  await tab.getByRole('dialog').waitFor({ state: 'hidden' });
+  await checkbox(to.title, tab).waitFor();
+}
+async function remove(tab: Page) {
+  await button('Actions for ' + original.title, tab).click();
+  await button('Delete', tab).click();
+}
+async function online() {
+  await page.context().setOffline(false);
+  await page
+    .getByText(/^Offline\b/i)
+    .first()
+    .waitFor({ state: 'hidden' });
+}
+async function resolved() {
+  await marker().waitFor({ state: 'hidden' });
+  await conflict().waitFor({ state: 'hidden' });
+}
+
+test('multiple offline edits and completion sync as one conditional update', async () => {
+  await edit(page, original.title, remote);
+  await marker().waitFor();
+  await checkbox(remote.title).click();
+  await expect.poll(() => checkbox(remote.title).isChecked()).toBe(true);
+  await edit(page, remote.title, local);
+  expect(await checkbox(local.title).isChecked()).toBe(true);
+  expect(await saved()).toEqual([{ id, ...original }]);
+  const versions: string[] = [];
+  page.on('request', (req) => {
+    if (req.method() === 'PATCH') versions.push(req.headers()['if-match']);
+  });
+  await online();
+  await expect
+    .poll(saved, { timeout: 10000 })
+    .toEqual([{ id, ...local, completed: true, version: 2 }]);
+  await resolved();
+  expect(versions).toEqual(['"1"']);
+  await page.reload();
+  await checkbox(local.title).waitFor();
+  expect(await checkbox(local.title).isChecked()).toBe(true);
+}, 30000);
+
+test.each(['Keep mine', 'Use server'])(
+  'disjoint changes on two devices require an explicit choice: %s',
+  async (choice) => {
+    await checkbox().click();
+    await marker().waitFor();
+    const other = await device(await login(app.url, user));
+    await edit(other, original.title, remote);
+    await online();
+    await conflict().waitFor();
+    const details = await conflict().innerText();
+    expect(details).toContain(original.title);
+    expect(details).toContain(remote.title);
+    expect(details).toMatch(/completed/i);
+    expect(details).toMatch(/active/i);
+    expect(await saved()).toEqual([{ id, ...remote }]);
+    await button(choice).click();
+    await resolved();
+    const winner = choice === 'Keep mine' ? { ...original, completed: true, version: 3 } : remote;
+    await expect.poll(saved, { timeout: 10000 }).toEqual([{ id, ...winner }]);
+    for (const tab of [page, other]) {
+      await checkbox(winner.title, tab).waitFor();
+      await expect.poll(() => checkbox(winner.title, tab).isChecked()).toBe(winner.completed);
+      expect(await tab.getByRole('checkbox').count()).toBe(1);
+    }
+  },
+  30000,
+);
+
+test('an offline delete requires confirmation after another device edits the same task', async () => {
+  await remove(page);
+  await page.getByText('Deletion pending', { exact: true }).waitFor();
+  const other = await device(await login(app.url, user));
+  await edit(other, original.title, remote);
+  await online();
+  await conflict().waitFor();
+  expect(await conflict().innerText()).toMatch(/deleted/i);
+  expect(await saved()).toEqual([{ id, ...remote }]);
+  await button('Keep mine').click();
+  await resolved();
+  await expect.poll(saved, { timeout: 10000 }).toEqual([]);
+  for (const tab of [page, other]) await tab.getByText('No tasks yet', { exact: true }).waitFor();
+}, 30000);
+
+test('keeping an offline edit after remote deletion restores it under a fresh ID', async () => {
+  await edit(page, original.title, local);
+  await marker().waitFor();
+  const other = await device(await login(app.url, user));
+  await remove(other);
+  await other.getByText('No tasks yet', { exact: true }).waitFor();
+  await online();
+  await conflict().waitFor();
+  expect(await conflict().innerText()).toMatch(/deleted/i);
+  expect(await saved()).toEqual([]);
+  await button('Keep mine').click();
+  await resolved();
+  await checkbox(local.title, other).waitFor();
+  const rows = await saved();
+  expect(rows).toEqual([{ id: expect.any(String), ...local, completed: false, version: 1 }]);
+  expect(rows[0].id).not.toBe(id);
+}, 30000);
+
+test('losing a committed PATCH response does not cause a false conflict or second update', async () => {
+  await edit(page, original.title, local);
+  await marker().waitFor();
+  let committed = false;
+  await page.route(
+    '**/api/tasks/' + id,
+    async (route) => {
+      const response = await route.fetch();
+      committed = response.status() === 200;
+      await route.abort('failed');
+    },
+    { times: 1 },
+  );
+  await online();
+  await expect.poll(() => committed, { timeout: 10000 }).toBe(true);
+  await resolved();
+  await checkbox(local.title).waitFor();
+  expect(await saved()).toEqual([{ id, ...local, completed: false, version: 2 }]);
+  await page.reload();
+  await checkbox(local.title).waitFor();
+  expect(await conflict().count()).toBe(0);
+  expect(await marker().count()).toBe(0);
+}, 30000);
+
+test('offline edits and cached account tasks stay hidden from the next user', async () => {
+  await edit(page, original.title, local);
+  await marker().waitFor();
+  await button('Sign out').click();
+  await button('Retry sign out').waitFor();
+  await page.context().setOffline(false);
+  await button('Continue as guest').waitFor();
+  await authenticate(page.context(), await login(app.url));
+  await page.reload();
+  await page.getByText('No tasks yet', { exact: true }).waitFor();
+  await page.context().setOffline(true);
+  await page
+    .getByText(/^Offline\b/i)
+    .first()
+    .waitFor();
+  expect(await page.getByRole('checkbox').count()).toBe(0);
+  expect(await marker().count()).toBe(0);
+  expect(await saved()).toEqual([{ id, ...original }]);
+  await online();
+  await button('Sign out').click();
+  await button('Continue as guest').waitFor();
+  await authenticate(page.context(), await login(app.url, user));
+  await page.reload();
+  await expect
+    .poll(saved, { timeout: 10000 })
+    .toEqual([{ id, ...local, completed: false, version: 2 }]);
+  await checkbox(local.title).waitFor();
+  await resolved();
+}, 30000);
+
+test('deletion replaces a queued edit and uses the original task version', async () => {
+  await checkbox().click();
+  await marker().waitFor();
+  await remove(page);
+  await page.getByText('Deletion pending', { exact: true }).waitFor();
+  expect(await checkbox().isDisabled()).toBe(true);
+  expect(await saved()).toEqual([{ id, ...original }]);
+  const writes: string[] = [];
+  page.on('request', (request) => {
+    if (
+      ['PATCH', 'DELETE'].includes(request.method()) &&
+      request.url() === app.url + '/api/tasks/' + id
+    )
+      writes.push(request.method() + ' ' + request.headers()['if-match']);
+  });
+  await online();
+  await page.getByText('No tasks yet', { exact: true }).waitFor();
+  expect(writes).toEqual(['DELETE "1"']);
+  expect(await saved()).toEqual([]);
+}, 30000);
