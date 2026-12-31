@@ -58,7 +58,7 @@ async function access({ onTestFinished }: TestContext) {
   }
 
   await page.goto(app.url);
-  return { page, button, field, identity, signIn, sessionEmail };
+  return { page, button, field, identity, signIn, sessionEmail, pool: app.pool };
 }
 
 test('registration requires matching passwords and only a verified login starts a session', async (context) => {
@@ -117,8 +117,13 @@ test('registration requires matching passwords and only a verified login starts 
 }, 30000);
 
 async function requestReset(context: TestContext) {
-  const { page, button, signIn, sessionEmail } = await access(context);
+  const ui = await access(context);
   const { email, password } = await account(false);
+  return { password, ...(await resetInTab(ui, email)) };
+}
+
+async function resetInTab(ui: Awaited<ReturnType<typeof access>>, email: string) {
+  const { page, button, signIn, sessionEmail } = ui;
   await button('Forgot password?').click();
   await page.getByLabel('Email', { exact: true }).fill(email);
   await button('Send reset email').click();
@@ -143,7 +148,7 @@ async function requestReset(context: TestContext) {
     await button('Sign out').waitFor();
     expect(await sessionEmail()).toBe(email);
   }
-  return { email, password, complete, signIn, sessionEmail, expectSession };
+  return { email, complete, signIn, sessionEmail, expectSession };
 }
 
 test('only completing a password reset verifies an unverified account', async (context) => {
@@ -177,4 +182,53 @@ test('a used password reset link cannot change the password again', async (conte
   expect((await replay.json()).error.message).toBe('INVALID_OOB_CODE');
   expect((await signIn(replacement)).status()).toBe(200);
   await expectSession();
+}, 30000);
+
+test('a failed login after registration can recover the same unverified account in place', async (context) => {
+  const ui = await access(context);
+  const { page, button, field, signIn, sessionEmail, pool } = ui;
+  const email = randomUUID() + '@example.test';
+  const password = randomUUID();
+  await button('Register').click();
+  await page.getByLabel('Email', { exact: true }).fill(email);
+  await field.fill(password);
+  await page.getByLabel('Confirm password').fill(password);
+  await button('Create account').click();
+  await page.getByText('Check your email to verify your address, then sign in.').waitFor();
+  expect((await links(email)).length).toBe(1);
+  const auth = getAuth();
+  const original = await auth.getUserByEmail(email);
+  expect(original.emailVerified).toBe(false);
+
+  const wrong = await signIn(randomUUID());
+  expect(wrong.status()).toBe(400);
+  expect((await wrong.json()).code).toBe('INVALID_REQUEST');
+  await page.getByText('Check your email address and password.', { exact: true }).waitFor();
+  expect(await button('Resend verification email').count()).toBe(0);
+  expect(await sessionEmail()).toBeNull();
+
+  const { complete, expectSession } = await resetInTab(ui, email);
+  expect((await auth.getUser(original.uid)).emailVerified).toBe(false);
+  const replacement = randomUUID();
+  expect((await complete(replacement)).status).toBe(200);
+  expect(await sessionEmail()).toBeNull();
+  expect((await signIn(replacement)).status()).toBe(200);
+  await expectSession();
+
+  let token: string | undefined;
+  let matches = 0;
+  do {
+    const batch = await auth.listUsers(1000, token);
+    for (const user of batch.users) {
+      if (user.email !== email) continue;
+      matches++;
+      expect(user.uid === original.uid).toBe(true);
+      expect(user.emailVerified).toBe(true);
+    }
+    token = batch.pageToken;
+  } while (token);
+  expect(matches).toBe(1);
+  const owners = await pool.query('SELECT uid FROM owners WHERE email = $1', [email]);
+  expect(owners.rowCount).toBe(1);
+  expect(owners.rows[0].uid === original.uid).toBe(true);
 }, 30000);
