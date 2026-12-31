@@ -198,10 +198,12 @@ function Actions({
 // Keep the reviewed version even if a live update moves or removes its row.
 function EditDialog({
   task,
+  cacheError,
   close,
   saveChanges,
 }: {
   task: Task;
+  cacheError?: string;
   close: () => void;
   saveChanges: (changes: Changes) => Promise<void>;
 }) {
@@ -217,7 +219,7 @@ function EditDialog({
 
   async function save(event: SubmitEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (saving) return;
+    if (saving || cacheError) return;
     const result = validateTitle(title);
     if ('error' in result) {
       setError(result.error);
@@ -248,22 +250,22 @@ function EditDialog({
       <form className="edit" onSubmit={save}>
         <input
           aria-label="Edit title"
-          disabled={saving}
+          disabled={saving || !!cacheError}
           value={title}
           onChange={(event) => {
             setTitle(event.target.value);
             setError('');
           }}
         />
-        <Priority edit value={priority} change={setPriority} disabled={saving} />
+        <Priority edit value={priority} change={setPriority} disabled={saving || !!cacheError} />
         <button type="button" disabled={saving} onClick={() => dialog.current?.close()}>
           Cancel
         </button>
-        <button className="primary" disabled={saving}>
+        <button className="primary" disabled={saving || !!cacheError}>
           Save
         </button>
       </form>
-      {error && <div role="alert">{error}</div>}
+      {(cacheError || error) && <div role="alert">{cacheError || error}</div>}
     </dialog>
   );
 }
@@ -305,6 +307,7 @@ function Tasks({ store, account, temporary, signal, exit, expired }: Workspace) 
   const attempt = useRef<Extract<Write, { kind: 'create' }> | null>(null);
   const [available, setAvailable] = useState(!account);
   const [offline, setOffline] = useState(false);
+  const [cacheError, setCacheError] = useState<string>();
   // Local queue changes can share the same server revision.
   const requested = useRef(0);
   const applied = useRef(0);
@@ -325,6 +328,7 @@ function Tasks({ store, account, temporary, signal, exit, expired }: Workspace) 
       applied.current = sequence;
       if (!snapshot.offline) revision.current = snapshot.revision;
       setOffline(Boolean(snapshot.offline));
+      setCacheError(snapshot.cacheError);
       setTasks(snapshot.tasks);
       setAvailable(true);
     } catch (err) {
@@ -363,7 +367,7 @@ function Tasks({ store, account, temporary, signal, exit, expired }: Workspace) 
   }
   function add(event: SubmitEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!tasks || busy) return;
+    if (disabled) return;
     const result = validateTitle(title);
     if ('error' in result) {
       setValidation(result.error);
@@ -390,8 +394,21 @@ function Tasks({ store, account, temporary, signal, exit, expired }: Workspace) 
     });
   }
 
+  function unsynced(task: Task) {
+    return !!(task.pending || task.draft || task.deleting || task.restoring || task.syncError);
+  }
+  function editDisabled(task: Task) {
+    return !!(
+      busy ||
+      cacheError ||
+      task.pending ||
+      task.deleting ||
+      task.restoring ||
+      task.conflict
+    );
+  }
   function update(task: Task, remove = false) {
-    if (!tasks || task.pending || task.deleting || task.conflict) return;
+    if (!tasks || editDisabled(task)) return;
     void run(() =>
       write(
         remove
@@ -400,8 +417,20 @@ function Tasks({ store, account, temporary, signal, exit, expired }: Workspace) 
       ),
     );
   }
+  function resetCache() {
+    if (
+      !window.confirm(
+        'Reset the local cache? Unsynced edits and deletions will be lost. Newly created tasks will be kept.',
+      )
+    )
+      return;
+    void run(async () => {
+      await store.resetCache?.();
+      if (!signal.aborted) await load();
+    });
+  }
   function resolveConflict(task: Task, choice: 'mine' | 'server') {
-    if (offline || !store.resolve) return;
+    if (offline || cacheError || !store.resolve) return;
     void run(async () => {
       try {
         await store.resolve?.(task, choice);
@@ -420,13 +449,14 @@ function Tasks({ store, account, temporary, signal, exit, expired }: Workspace) 
   if (sort === 'oldest') visible.reverse();
   if (sort === 'priority')
     visible.sort((a, b) => priorities.indexOf(b.priority) - priorities.indexOf(a.priority));
-  const disabled = busy || !tasks;
+  const disabled = busy || !tasks || (offline && !!cacheError);
   return (
     <>
       <main className="wrap">
         {editing && (
           <EditDialog
             task={editing}
+            cacheError={cacheError}
             close={() => setEditing(null)}
             saveChanges={(changes) =>
               write({ kind: 'patch', id: editing.id, task: editing, changes })
@@ -458,7 +488,26 @@ function Tasks({ store, account, temporary, signal, exit, expired }: Workspace) 
         </div>
         {available ? (
           <>
-            {offline && (
+            {cacheError && (
+              <div role="alert" className="cache-warning">
+                <div>
+                  <strong>Local edit cache unavailable</strong>
+                  <p>{cacheError}</p>
+                  <p>
+                    {offline
+                      ? 'Reconnect to view server tasks or add new ones.'
+                      : 'You can still view server tasks and add new ones.'}{' '}
+                    Editing and deleting are paused.
+                  </p>
+                </div>
+                {store.resetCache && (
+                  <button className="secondary" disabled={busy} onClick={resetCache}>
+                    Reset local cache
+                  </button>
+                )}
+              </div>
+            )}
+            {offline && !cacheError && (
               <div className="offline" role="status">
                 <CloudOff size={18} aria-hidden="true" />
                 <span>
@@ -513,7 +562,7 @@ function Tasks({ store, account, temporary, signal, exit, expired }: Workspace) 
               <Conflict
                 key={task.id}
                 task={task}
-                disabled={busy || offline || !store.resolve}
+                disabled={busy || offline || !!cacheError || !store.resolve}
                 resolve={(choice) => resolveConflict(task, choice)}
               />
             ))}
@@ -557,7 +606,9 @@ function Tasks({ store, account, temporary, signal, exit, expired }: Workspace) 
             ) : !visible.length ? (
               <div className="empty">
                 <Inbox size={34} />
-                {conflicts.length ? (
+                {cacheError && offline ? (
+                  <h2>Reconnect to view your tasks</h2>
+                ) : conflicts.length ? (
                   <h2>No other tasks in this view</h2>
                 ) : (
                   <>
@@ -585,20 +636,17 @@ function Tasks({ store, account, temporary, signal, exit, expired }: Workspace) 
                         type="checkbox"
                         aria-label={task.title}
                         checked={task.completed}
-                        aria-describedby={
-                          task.pending || task.draft || task.deleting
-                            ? 'sync-' + task.id
-                            : undefined
-                        }
-                        disabled={busy || task.pending || task.deleting}
+                        aria-describedby={unsynced(task) ? 'sync-' + task.id : undefined}
+                        disabled={editDisabled(task)}
                         onChange={() => update(task)}
                       />
                       <Check className="tick" strokeWidth={3} size={15} />
                       <span>
                         <span className="task-title">{task.title}</span>
-                        {(task.pending || task.draft || task.deleting) && (
+                        {unsynced(task) && (
                           <small className="sync-state" id={'sync-' + task.id}>
-                            {task.deleting && <span>Deletion pending</span>}{' '}
+                            {task.deleting && <span>Deletion pending </span>}
+                            {task.restoring && <span>Restoration pending </span>}
                             <span>(not synced)</span>
                             {task.syncError && <span role="alert">{task.syncError}</span>}
                           </small>
@@ -609,11 +657,11 @@ function Tasks({ store, account, temporary, signal, exit, expired }: Workspace) 
 
                     {task.syncError && store.discard ? (
                       <button
-                        disabled={busy}
+                        disabled={busy || !!(cacheError && task.draft)}
                         onClick={() => {
                           if (window.confirm('Discard this unsynced local copy?'))
                             void run(async () => {
-                              await store.discard?.(task.id);
+                              await store.discard?.(task.id, task.draft);
                               await load();
                             });
                         }}
@@ -623,7 +671,7 @@ function Tasks({ store, account, temporary, signal, exit, expired }: Workspace) 
                     ) : (
                       <Actions
                         task={task}
-                        busy={busy || !!task.pending || !!task.deleting}
+                        busy={editDisabled(task)}
                         remove={() => update(task, true)}
                         edit={() => setEditing(task)}
                       />
