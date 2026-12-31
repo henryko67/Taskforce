@@ -217,6 +217,14 @@ paths:
                 items:
                   type: string
                   format: uuid
+            X-Restored-Keys:
+              description: Comma-separated subset of requested restore keys committed for this account, including subsequently deleted tasks.
+              schema:
+                type: array
+                maxItems: 100
+                items:
+                  type: string
+                  format: uuid
             X-Revision:
               description: Account revision of this snapshot
               schema:
@@ -237,6 +245,18 @@ paths:
           name: X-Pending-Keys
           required: false
           description: Comma-separated create request keys to reconcile against this snapshot.
+          style: simple
+          explode: false
+          schema:
+            type: array
+            maxItems: 100
+            items:
+              type: string
+              format: uuid
+        - in: header
+          name: X-Restore-Keys
+          required: false
+          description: Comma-separated restore keys to reconcile against this snapshot. A restore uses one UUID as both Idempotency-Key and sourceKey in a one-task import.
           style: simple
           explode: false
           schema:
