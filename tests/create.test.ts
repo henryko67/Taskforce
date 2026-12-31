@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium } from 'playwright';
 import { client, login, type Session, authenticate } from './auth.js';
-import { afterAll, beforeAll, expect, test } from 'vitest';
+import { afterAll, beforeAll, beforeEach, expect, test } from 'vitest';
 import { launch } from '../runtime.js';
 
 let session: Session;
@@ -13,8 +13,11 @@ let app: Awaited<ReturnType<typeof launch>>;
 beforeAll(async () => {
   directory = await mkdtemp(join(tmpdir(), 'todo-create-'));
   app = await launch({ directory });
-  session = await login(app.url);
 }, 30_000);
+
+beforeEach(async () => {
+  session = await login(app.url);
+});
 
 afterAll(async () => {
   await app?.close();

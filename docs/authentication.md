@@ -93,9 +93,11 @@ Signing out leaves encrypted pending records recoverable by the same account.
 Tabs signal changes without sending task data. After a session check and SSE
 reconnection the client checks receipts, retries outstanding creates with their
 original keys and removes confirmed entries. Network failures back off. A 429
-pauses uploads across tabs for the Retry-After interval. The account allows
-60 create attempts and 5 guest import attempts per separate 60-second window
-across devices, alongside the per-process 600 API requests per IP per minute.
+pauses uploads across tabs for the Retry-After interval. All devices share a
+[20-token creation bucket](decisions.md#adr-013--task-creation-token-bucket--2026-12-31)
+that refills at one token per second. Guest imports retain their separate limit
+of 5 attempts per account per 60-second window. Each server process also limits
+each IP to 600 API requests per minute.
 These application limits bound writes. A public deployment still needs upstream
 traffic filtering for distributed floods.
 

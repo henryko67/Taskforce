@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, expect, test } from 'vitest';
@@ -138,3 +138,33 @@ test('imports still share a five-attempt fixed window across devices', async () 
   await attempts[rejected]().expect(200);
   expect((await client(first).get('/api/tasks').expect(200)).body).toHaveLength(6);
 }, 30000);
+
+test('upgrade charges active creation windows once and skips expired and import windows', async () => {
+  const db = await app.pool.connect();
+  try {
+    await db.query('BEGIN');
+    await db.query('CREATE SCHEMA upgrade_fixture');
+    await db.query('SET LOCAL search_path TO upgrade_fixture');
+    async function apply(name: string) {
+      await db.query(await readFile('backend/migrations/' + name + '.sql', 'utf8'));
+    }
+    for (const name of ['001_tasks', '002_private', '003_sync']) await apply(name);
+    await db.query(`INSERT INTO owners(uid,email)
+      SELECT label,label||'@example.test' FROM unnest(ARRAY['active','exhausted','expired','import']) AS label;
+      INSERT INTO task_rate_limits(owner_id,operation,resets_at,attempts)
+      SELECT id,CASE WHEN uid='import' THEN 'import' ELSE 'create' END,
+      now()+CASE WHEN uid='expired' THEN interval '-1 minute' ELSE interval '1 minute' END,
+      CASE WHEN uid='exhausted' THEN 30 ELSE 4 END FROM owners`);
+    await apply('004_create_bucket');
+    const result = await db.query(
+      'SELECT uid,tokens::int FROM task_create_buckets JOIN owners ON owner_id=id ORDER BY uid',
+    );
+    expect(result.rows).toEqual([
+      { uid: 'active', tokens: 16 },
+      { uid: 'exhausted', tokens: 0 },
+    ]);
+  } finally {
+    await db.query('ROLLBACK');
+    db.release();
+  }
+});

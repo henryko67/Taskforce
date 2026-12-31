@@ -208,26 +208,34 @@ test('a validation rejection keeps the editable draft out of automatic retries',
   expect(await saved()).toEqual([]);
 }, 30000);
 
-test('rate-limited sync retries automatically with the original create key', async () => {
+test('an exhausted creation bucket refills and sync retries with the original key', async () => {
   const owner = await openAccount();
+  // Keep the bucket empty until the first request, regardless of browser startup time.
+  await app.pool.query(
+    "INSERT INTO task_create_buckets(owner_id,tokens,refilled_at) VALUES ($1,0,now()+interval '1 hour')",
+    [owner],
+  );
   const keys: string[] = [];
-  await page.route('**/api/tasks', (route) => {
+  const statuses: number[] = [];
+  await page.route('**/api/tasks', async (route) => {
     if (route.request().method() !== 'POST') return route.continue();
     keys.push(route.request().headers()['idempotency-key']);
-    return keys.length === 1
-      ? route.fulfill({
-          status: 429,
-          headers: { 'Retry-After': '1' },
-          json: { code: 'RATE_LIMIT', message: 'Try again later.' },
-        })
-      : route.continue();
+    const response = await route.fetch();
+    statuses.push(response.status());
+    if (keys.length === 1) {
+      // Start the real refill clock before the client receives Retry-After.
+      await app.pool.query('UPDATE task_create_buckets SET refilled_at=now() WHERE owner_id=$1', [
+        owner,
+      ]);
+    }
+    await route.fulfill({ response });
   });
   await page.context().setOffline(true);
   await add();
   await marker().waitFor();
   await page.context().setOffline(false);
   await synced(owner, page);
-  expect(keys.length).toBeGreaterThanOrEqual(2);
+  expect(statuses).toEqual([429, 201]);
   expect(keys[0]).toBeTruthy();
   expect(new Set(keys).size).toBe(1);
 }, 30000);

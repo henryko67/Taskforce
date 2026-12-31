@@ -123,3 +123,23 @@ list read can acknowledge up to 100 pending keys in the same database snapshot.
 A browser deletes each local record after confirmation, even if another device
 has since deleted the server task. A rejected or unreadable entry requires an
 explicit discard. See [recovery and limits](authentication.md#offline-creation).
+
+## ADR-013 · Task creation token bucket · 2026-12-31
+
+Offline queues can reconnect together. A fixed window let one account spend two
+windows of requests in a short burst. Give each account a shared capacity of 20
+creates and a sustained rate of one per second. This permits an initial burst
+while bounding the work admitted across devices. With a full bucket, 50 queued
+creates need at least 30 seconds to drain, assuming no competing writes.
+
+[The limiter](../backend/task-limit.ts) uses a single conditional PostgreSQL
+upsert per create. PostgreSQL serializes attempts on the owner's row. The first
+request leaves 19 tokens. Later attempts add elapsed seconds to the balance,
+cap it at 20, then spend one if available. The calculation preserves fractional
+seconds and ignores backward time changes. No periodic refill job is needed.
+
+Each admitted request spends a token before task validation, including a retry
+with the same idempotency key. A rejected attempt leaves the balance and time
+unchanged and returns HTTP 429 with a one-second Retry-After. The independent
+IP limiter can require a longer wait. Bulk guest import retains its own
+five-batch window because each request can contain hundreds of tasks.

@@ -255,7 +255,8 @@ paths:
       summary: Create an incomplete task
       operationId: createTask
       description: |
-        Allows 60 create attempts per account per 60-second window across all devices.
+        All devices share a bucket of 20 tokens per account. Each admitted create
+        attempt costs one token. The bucket refills continuously at one token per second.
         Includes retries. On HTTP 429, wait at least Retry-After seconds before
         retrying with the same Idempotency-Key. IP limits also apply.
       requestBody:
