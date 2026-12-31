@@ -27,6 +27,7 @@ import {
   accountStore,
   ApiError,
 } from './api.js';
+import { Conflict } from './Conflict.js';
 import { Access, ImportOffer, type Account } from './Access.js';
 import { broadcast, listen } from './guest.js';
 import runner from './runner.svg';
@@ -135,38 +136,84 @@ function Actions({
   task,
   busy,
   remove,
-  editTask,
+  edit,
 }: {
   task: Task;
   busy: boolean;
   remove: () => void;
-  editTask: (changes: Changes) => Promise<void>;
+  edit: () => void;
 }) {
   const trigger = useRef<HTMLButtonElement>(null);
-  const dialog = useRef<HTMLDialogElement>(null);
   const [open, setOpen] = useState(false);
-  const [editing, setEditing] = useState(false);
-  const [title, setTitle] = useState(task.title);
-  const [priority, setPriority] = useState(task.priority);
-  const [error, setError] = useState('');
-  const [saving, setSaving] = useState(false);
 
   function dismiss() {
     setOpen(false);
     trigger.current?.focus();
   }
 
-  function edit() {
-    dismiss();
-    setTitle(task.title);
-    setPriority(task.priority);
-    setError('');
-    setEditing(true);
-  }
+  return (
+    <div
+      className="actions"
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false);
+      }}
+      onKeyDown={(event) => {
+        if (event.key === 'Escape') dismiss();
+      }}
+    >
+      <button
+        ref={trigger}
+        aria-label={'Actions for ' + task.title}
+        aria-expanded={open}
+        disabled={busy}
+        onClick={() => setOpen(!open)}
+      >
+        <Ellipsis size={21} />
+      </button>
+      {open && !busy && (
+        <div className="popup">
+          <button
+            onClick={() => {
+              dismiss();
+              edit();
+            }}
+          >
+            <Pencil size={16} /> Edit
+          </button>
+          <button
+            className="delete"
+            onClick={() => {
+              dismiss();
+              remove();
+            }}
+          >
+            <Trash2 size={16} /> Delete
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// Keep the reviewed version even if a live update moves or removes its row.
+function EditDialog({
+  task,
+  close,
+  saveChanges,
+}: {
+  task: Task;
+  close: () => void;
+  saveChanges: (changes: Changes) => Promise<void>;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [title, setTitle] = useState(task.title);
+  const [priority, setPriority] = useState(task.priority);
+  const [error, setError] = useState('');
+  const [saving, setSaving] = useState(false);
 
   useEffect(() => {
-    if (editing) dialog.current?.showModal();
-  }, [editing]);
+    dialog.current?.showModal();
+  }, []);
 
   async function save(event: SubmitEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -179,7 +226,7 @@ function Actions({
     setSaving(true);
     setError('');
     try {
-      await editTask({ title: result.title, priority });
+      await saveChanges({ title: result.title, priority });
       dialog.current?.close();
     } catch (err) {
       setError(errorMessage(err));
@@ -189,74 +236,35 @@ function Actions({
   }
 
   return (
-    <>
-      <div
-        className="actions"
-        onBlur={(event) => {
-          if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false);
-        }}
-        onKeyDown={(event) => {
-          if (event.key === 'Escape') dismiss();
-        }}
-      >
-        <button
-          ref={trigger}
-          aria-label={'Actions for ' + task.title}
-          aria-expanded={open}
-          disabled={busy}
-          onClick={() => setOpen(!open)}
-        >
-          <Ellipsis size={21} />
-        </button>
-        {open && (
-          <div className="popup">
-            <button onClick={edit}>
-              <Pencil size={16} /> Edit
-            </button>
-            <button
-              className="delete"
-              onClick={() => {
-                dismiss();
-                remove();
-              }}
-            >
-              <Trash2 size={16} /> Delete
-            </button>
-          </div>
-        )}
-      </div>
-      {editing && (
-        <dialog
-          onClose={() => setEditing(false)}
-          aria-label="Edit task"
-          ref={dialog}
-          onCancel={(event) => {
-            if (saving) event.preventDefault();
+    <dialog
+      onClose={close}
+      aria-label="Edit task"
+      ref={dialog}
+      onCancel={(event) => {
+        if (saving) event.preventDefault();
+      }}
+    >
+      <h2>Edit task</h2>
+      <form className="edit" onSubmit={save}>
+        <input
+          aria-label="Edit title"
+          disabled={saving}
+          value={title}
+          onChange={(event) => {
+            setTitle(event.target.value);
+            setError('');
           }}
-        >
-          <h2>Edit task</h2>
-          <form className="edit" onSubmit={save}>
-            <input
-              aria-label="Edit title"
-              disabled={saving}
-              value={title}
-              onChange={(event) => {
-                setTitle(event.target.value);
-                setError('');
-              }}
-            />
-            <Priority edit value={priority} change={setPriority} disabled={saving} />
-            <button type="button" disabled={saving} onClick={() => dialog.current?.close()}>
-              Cancel
-            </button>
-            <button className="primary" disabled={saving}>
-              Save
-            </button>
-          </form>
-          {error && <div role="alert">{error}</div>}
-        </dialog>
-      )}
-    </>
+        />
+        <Priority edit value={priority} change={setPriority} disabled={saving} />
+        <button type="button" disabled={saving} onClick={() => dialog.current?.close()}>
+          Cancel
+        </button>
+        <button className="primary" disabled={saving}>
+          Save
+        </button>
+      </form>
+      {error && <div role="alert">{error}</div>}
+    </dialog>
   );
 }
 
@@ -269,6 +277,7 @@ type Workspace = {
   expired: () => void;
 };
 function Tasks({ store, account, temporary, signal, exit, expired }: Workspace) {
+  const [editing, setEditing] = useState<Task | null>(null);
   const [tasks, setTasks] = useState<Task[] | null>(null);
   const [error, setError] = useState('');
   const [validation, setValidation] = useState('');
@@ -382,18 +391,30 @@ function Tasks({ store, account, temporary, signal, exit, expired }: Workspace) 
   }
 
   function update(task: Task, remove = false) {
-    if (!tasks || task.pending) return;
+    if (!tasks || task.pending || task.deleting || task.conflict) return;
     void run(() =>
       write(
         remove
-          ? { kind: 'delete', id: task.id }
-          : { kind: 'patch', id: task.id, changes: { completed: !task.completed } },
+          ? { kind: 'delete', task, id: task.id }
+          : { kind: 'patch', task, id: task.id, changes: { completed: !task.completed } },
       ),
     );
   }
-  const total = tasks?.length ?? 0;
-  const done = tasks?.filter((task) => task.completed).length ?? 0;
-  const visible = (tasks ?? []).filter(
+  function resolveConflict(task: Task, choice: 'mine' | 'server') {
+    if (offline || !store.resolve) return;
+    void run(async () => {
+      try {
+        await store.resolve?.(task, choice);
+      } finally {
+        if (!signal.aborted) await load();
+      }
+    });
+  }
+  const conflicts = tasks?.filter((task) => task.conflict) ?? [];
+  const listed = tasks?.filter((task) => !task.conflict) ?? [];
+  const total = listed.length;
+  const done = listed.filter((task) => task.completed).length;
+  const visible = listed.filter(
     (task) => filter === 'All' || task.completed === (filter === 'Completed'),
   );
   if (sort === 'oldest') visible.reverse();
@@ -403,6 +424,15 @@ function Tasks({ store, account, temporary, signal, exit, expired }: Workspace) 
   return (
     <>
       <main className="wrap">
+        {editing && (
+          <EditDialog
+            task={editing}
+            close={() => setEditing(null)}
+            saveChanges={(changes) =>
+              write({ kind: 'patch', id: editing.id, task: editing, changes })
+            }
+          />
+        )}
         <div className="account-bar">
           <span>
             {account
@@ -432,7 +462,8 @@ function Tasks({ store, account, temporary, signal, exit, expired }: Workspace) 
               <div className="offline" role="status">
                 <CloudOff size={18} aria-hidden="true" />
                 <span>
-                  Offline. Only unsynced tasks are shown. New tasks will sync when you reconnect.
+                  Offline. Your changes will sync when you reconnect.
+                  {conflicts.length > 0 && ' Reconnect to resolve conflicts.'}
                 </span>
               </div>
             )}
@@ -478,6 +509,14 @@ function Tasks({ store, account, temporary, signal, exit, expired }: Workspace) 
                 </button>
               </div>
             )}
+            {conflicts.map((task) => (
+              <Conflict
+                key={task.id}
+                task={task}
+                disabled={busy || offline || !store.resolve}
+                resolve={(choice) => resolveConflict(task, choice)}
+              />
+            ))}
             <div className="line tools">
               <div className="tabs">
                 {filters.map((name, i) => (
@@ -518,8 +557,8 @@ function Tasks({ store, account, temporary, signal, exit, expired }: Workspace) 
             ) : !visible.length ? (
               <div className="empty">
                 <Inbox size={34} />
-                {offline ? (
-                  <h2>No unsynced tasks in this view</h2>
+                {conflicts.length ? (
+                  <h2>No other tasks in this view</h2>
                 ) : (
                   <>
                     <h2>
@@ -546,15 +585,20 @@ function Tasks({ store, account, temporary, signal, exit, expired }: Workspace) 
                         type="checkbox"
                         aria-label={task.title}
                         checked={task.completed}
-                        aria-describedby={task.pending ? 'sync-' + task.id : undefined}
-                        disabled={busy || task.pending}
+                        aria-describedby={
+                          task.pending || task.draft || task.deleting
+                            ? 'sync-' + task.id
+                            : undefined
+                        }
+                        disabled={busy || task.pending || task.deleting}
                         onChange={() => update(task)}
                       />
                       <Check className="tick" strokeWidth={3} size={15} />
                       <span>
-                        <span>{task.title}</span>
-                        {task.pending && (
+                        <span className="task-title">{task.title}</span>
+                        {(task.pending || task.draft || task.deleting) && (
                           <small className="sync-state" id={'sync-' + task.id}>
+                            {task.deleting && <span>Deletion pending</span>}{' '}
                             <span>(not synced)</span>
                             {task.syncError && <span role="alert">{task.syncError}</span>}
                           </small>
@@ -579,9 +623,9 @@ function Tasks({ store, account, temporary, signal, exit, expired }: Workspace) 
                     ) : (
                       <Actions
                         task={task}
-                        busy={busy || !!task.pending}
+                        busy={busy || !!task.pending || !!task.deleting}
                         remove={() => update(task, true)}
-                        editTask={(changes) => write({ kind: 'patch', id: task.id, changes })}
+                        edit={() => setEditing(task)}
                       />
                     )}
                   </li>

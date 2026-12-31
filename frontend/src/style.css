@@ -323,7 +323,7 @@ p {
 .done .tick {
   display: block;
 }
-.done span {
+.done .task-title {
   color: #757970;
   text-decoration: line-through;
 }
@@ -561,7 +561,7 @@ dialog::backdrop {
 [data-theme='dark'] .track i {
   background: var(--lime);
 }
-[data-theme='dark'] .done span,
+[data-theme='dark'] .done .task-title,
 [data-theme='dark'] input::placeholder {
   color: #adb3ac;
 }
@@ -702,7 +702,7 @@ dialog::backdrop {
   display: block;
   margin-top: 3px;
 }
-.task:has(.sync-state) {
+.task:has(input:disabled) {
   cursor: default;
 }
 .account-bar span {
@@ -799,4 +799,71 @@ dialog::backdrop {
   .offer .line {
     flex-wrap: wrap;
   }
+}
+.conflict {
+  margin-top: 24px;
+  padding: clamp(14px, 3vw, 22px);
+  border: 1px solid var(--edge);
+  border-radius: 15px;
+  background: var(--surface);
+  overflow-wrap: anywhere;
+}
+.conflict h2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+}
+.conflict p {
+  font-size: 15px;
+  margin: 6px 0 16px;
+}
+.versions {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
+  gap: 12px;
+}
+.versions > div {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 14px;
+  background: var(--hover);
+  border-radius: 10px;
+}
+.versions h3,
+.versions dl,
+.versions dd {
+  margin: 0;
+}
+.versions h3 {
+  font-size: 16px;
+}
+.versions small,
+.versions dt {
+  font-size: 13px;
+  color: var(--muted);
+}
+.versions dl > div {
+  display: grid;
+  grid-template-columns: 64px 1fr;
+  align-items: baseline;
+  margin-bottom: 5px;
+}
+.versions dd {
+  white-space: pre-wrap;
+}
+.versions mark {
+  color: var(--accent-ink);
+  background: var(--lime);
+  font-weight: 700;
+}
+.versions .deleted {
+  color: var(--danger);
+  font-weight: 700;
+}
+.versions button {
+  background: var(--surface);
+  border-color: var(--edge);
+  margin-top: auto;
 }
