@@ -161,6 +161,25 @@ allocate a new ID. Reuse the restore UUID as both source and request key.
 The list snapshot acknowledges it through X-Restore-Keys and X-Restored-Keys,
 preventing duplicate display after a lost response.
 
-One encrypted record per owner keeps the snapshot and drafts consistent.
+The initial design used a single encrypted record per owner.
 Rewriting that record costs work proportional to list size. Revisit per-task
 storage and pagination before targeting large lists.
+
+## ADR-015 · Individually encrypted task records
+
+The per-account snapshot in ADR-014 required encrypting the entire list for
+every checkbox change. Keep one encrypted value per task, including its
+confirmed state, local draft, retry details and original version. Each edit
+replaces that value. We keep no append-only version history. An unrelated
+task retains its exact nonce and ciphertext.
+
+A Web Lock serializes changes for an account across tabs. Web Crypto runs
+outside the IndexedDB write transaction. Once encryption succeeds, the browser
+commits changed records, removals and any revised list counter together.
+Single-task edits and acknowledgments select a single task key. Rendering
+or reconciling a list still reads the owner's records. A session-local cache
+avoids repeating decryption when the nonce and ciphertext match exactly.
+
+Migration is deferred until the correct account key is available. If decryption
+or the write transaction fails, retain the old snapshot. Automatic deletion
+would risk losing unsynced edits. The server list remains available for reading.

@@ -103,13 +103,25 @@ traffic filtering for distributed floods.
 
 ## Encrypted snapshots and edits
 
-A separate IndexedDB database, `taskforce-cache`, stores one encrypted snapshot
-and its edit and deletion drafts per owner. AES-GCM uses a fresh nonce for each
-save and binds the ciphertext to the owner and cache purpose. The account key
-is available in memory while signed in. Logout hides the data and leaves the
-encrypted records for recovery by the same account. Closing a tab or signing
-out does not discard offline work. This cannot protect an unlocked offline tab
-from someone with access to the device.
+[Task records](../frontend/src/task-records.ts) use IndexedDB database
+`taskforce-cache`, version 2. The `tasks` store has one entry per pair of
+owner UUID and task UUID. The confirmed task and its latest pending change
+share an AES-GCM payload. A pending deletion or a conflict with a remote
+deletion keeps its record until resolved. The `revisions` store holds the
+encrypted list revision separately. New tasks awaiting their first server ID
+remain in the creation outbox.
+
+Each write uses a fresh 96-bit nonce. Authenticated data binds each payload to
+its purpose, owner and, for task records, task ID. Task content stays encrypted
+on disk. Record counts, identifiers and approximate sizes are visible. The
+account key and decrypted working data stay in memory during the session.
+Signing out hides tasks and leaves encrypted records recoverable by the same
+account. Someone using an unlocked offline tab can still see its tasks.
+
+The browser upgrades an older snapshot on that owner's next authenticated
+visit. It saves the records and revision and removes that owner's legacy
+snapshot in one transaction. Other accounts migrate when they return. Refresh
+older open tabs after upgrading. An older client cannot open the v2 database.
 
 If local storage fails, the server list remains readable. **Reset local cache**
 requires confirmation and removes this account's cached list, unsynced edits

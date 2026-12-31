@@ -342,7 +342,7 @@ export function accountStore(
       refreshList();
     },
     resetCache: cache.reset,
-    discard: (key, draft) => (draft ? cache.discard(draft) : queue.remove([key])),
+    discard: (key, draft) => (draft ? cache.discard(key, draft) : queue.remove([key])),
     async read() {
       if (!connected && !offline) return null;
       const entries = await queue.rows().catch(() => []);

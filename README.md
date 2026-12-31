@@ -34,7 +34,7 @@ preserved in legacy_tasks without assigning them to the first account.
 
 ## Offline tasks and syncing
 
-A signed-in tab keeps an encrypted local copy of the list. Offline, you can
+A signed-in tab stores each task in its own encrypted IndexedDB record. Offline, you can
 add tasks and edit, complete, reopen or delete previously synced tasks.
 Changes marked **(not synced)** retry automatically. When two versions disagree,
 compare the highlighted differences and choose **Keep mine** or **Use server**.
@@ -91,6 +91,8 @@ normal data. The suites cover the following behaviors.
   verification, password recovery and single-use links in the emulator.
 - [Offline sync](tests/offline.test.ts) covers cross-tab recovery, lost responses,
   account changes and cleanup of confirmed tasks.
+- [Cache migration](tests/cache-migration.test.ts) checks that an upgrade preserves
+  pending changes, respects account boundaries and retains unreadable snapshots.
 - [Conflict handling](tests/offline-edits.test.ts) checks offline changes, competing
   devices, interrupted responses, restoration, account isolation and cache recovery.
 - [Rate limits](tests/limits.test.ts) checks token refill, concurrent requests,
